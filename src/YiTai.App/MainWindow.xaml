@@ -113,10 +113,10 @@
                                            Foreground="{DynamicResource TextFaint}"/>
                                 <Button x:Name="BtnAnnotate" Content="批注" Style="{StaticResource BtnMini}"
                                         Click="OnShowAnnotationPanel" Margin="6,0,0,0"
-                                        ToolTip="列出本篇译文的全部批注；在预览里选中文字后右键即可加批注"/>
+                                        ToolTip="列出本篇译文的全部批注；编辑页里选中文字右键即可加批注，右侧菱形角标悬停看正文、点一下可改可删"/>
                                 <Button x:Name="BtnPreview" Content="预览" Style="{StaticResource BtnMini}"
                                         Click="OnTogglePreview" Margin="6,0,0,0"
-                                        ToolTip="把译文按 Markdown 样式渲染出来看；再点一下回到编辑"/>
+                                        ToolTip="可选：把译文按 Markdown 样式渲染出来看一眼；批注在编辑页就能看/改/删，不必来这里"/>
                             </StackPanel>
                             <TextBlock DockPanel.Dock="Left" Text="译文" FontSize="12.5"
                                        VerticalAlignment="Center" Margin="0,0,10,0"
@@ -163,6 +163,7 @@
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
 
                         <!-- 行号栏：像代码编辑器一样，钉在译文左侧，只读、不抢焦点。
@@ -173,8 +174,12 @@
                                 BorderBrush="{DynamicResource Line}" BorderThickness="0,0,1,0">
                             <!-- 注意：Canvas 自己**不能**开 ClipToBounds —— 它按局部坐标裁，
                                  号码的 Y 是"内容坐标"（几千像素），一裁就全没了；
-                                 裁剪交给外面这个 Border（它按父坐标裁，平移后正好卡住视口）。 -->
-                            <Canvas x:Name="LineNumCanvas"/>
+                                 裁剪交给外面这个 Border（它按父坐标裁，平移后正好卡住视口）。
+                                 里层 LineNumClip 的高度在代码里跟着"正文视口"走：底部留白那一段
+                                 是空白的，不许有号码飘在里面（留白一改就会露出来）。 -->
+                            <Border x:Name="LineNumClip" ClipToBounds="True">
+                                <Canvas x:Name="LineNumCanvas"/>
+                            </Border>
                         </Border>
 
                         <!-- 预览页的行号栏：只有当预览可见时才亮，号码取的是同一套逻辑行号。
@@ -196,8 +201,19 @@
                                                   VerticalScrollBarVisibility="Auto"
                                                   HorizontalScrollBarVisibility="Disabled"/>
 
+                        <!-- 编辑页的批注角标窄边栏（AnnotationRail.cs）。
+                             它单独占第 2 列、固定 22px，**不压在正文上**：有批注的行在右侧
+                             亮一个小菱形，悬停显示批注正文，点一下可改/删/定位。
+                             为什么不叠在正文上做浮层：浮层会挡住正文右端的选中与输入。
+                             空白区不填背景 → 不吃鼠标；只有角标本身开命中。
+                             只读窗口里的 Border 裁剪：Canvas 自己不能裁（按局部坐标，平移后全没）。 -->
+                        <Border x:Name="AnnRailPanel" Grid.Column="2" Width="22" ClipToBounds="True"
+                                BorderThickness="0" Margin="0,0,2,0">
+                            <Canvas x:Name="AnnRailCanvas"/>
+                        </Border>
+
                         <!-- 一篇译文都没有时：这里就不是一块死灰，直接给个能按的按钮 -->
-                        <StackPanel x:Name="EmptyTrans" Grid.Column="0" Grid.ColumnSpan="2"
+                        <StackPanel x:Name="EmptyTrans" Grid.Column="0" Grid.ColumnSpan="3"
                                     Visibility="Collapsed"
                                     VerticalAlignment="Center" HorizontalAlignment="Center"
                                     Margin="24" MaxWidth="340">

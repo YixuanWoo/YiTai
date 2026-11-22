@@ -200,6 +200,25 @@ public sealed class LineNumRail
         _shift.Y = -_offset;
     }
 
+    /// <summary>
+    /// 按逻辑行号取这一行实测的"内容坐标"（Y 已含滚动偏移）与该行行高。
+    /// 批注角标在正文里量不到位置时借它兜底 —— 同一套实测、同一套口径。
+    /// </summary>
+    public bool TryGetLineY(int line, out double y, out double height)
+    {
+        foreach (var row in _rows)
+        {
+            if (row.Line != line) continue;
+            y = row.Y;
+            height = row.Height;
+            return true;
+        }
+
+        y = 0;
+        height = 0;
+        return false;
+    }
+
     private int FirstRowAtOrAfter(double y)
     {
         int lo = 0, hi = _rows.Count - 1, ans = _rows.Count;

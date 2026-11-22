@@ -63,6 +63,8 @@ public partial class MainWindow : Window
 
         InitAnnotationUi(); // 译文批注：预览右键加批注、批注列表、悬停显示
 
+        InitEditorAnnotations(); // 编辑页：底部留白、右侧批注角标、右键加/改/删批注
+
         Width = _settings.WindowWidth;
         Height = _settings.WindowHeight;
         if (_settings.WindowMaximized) WindowState = WindowState.Maximized;
@@ -385,13 +387,18 @@ public partial class MainWindow : Window
         _missingTrans = _doc.State != TextReadState.Ok;
         TbxTranslation.IsEnabled = !_missingTrans;
         LineNumPanel.Visibility = _previewing ? Visibility.Collapsed : Visibility.Visible;
+        AnnRailPanel.Visibility = _previewing ? Visibility.Collapsed : Visibility.Visible;
         EmptyTrans.Visibility = Visibility.Collapsed;
         TxtTrPath.Text = RelativeForDisplay(trPath);
         ShowMissingTrans(trPath);
 
         RefreshPanes();   // 缩放之类的栏内状态刷一下（栏里放什么是不跟着译文变的）
         if (_previewing) RefreshPreview();
-        else UpdateAnnotationButton(CurrentAnnotationViews().Count);   // 换译文：批注枚数跟着换
+        else
+        {
+            UpdateAnnotationButton(CurrentAnnotationViews().Count);   // 换译文：批注枚数跟着换
+            QueueEditorBadges();                                      // 编辑页右侧角标跟着换
+        }
         RefreshPanelIfOpen();
         UpdateStat();
         Status(_missingTrans ? "这篇译文的文件读不了，先别写" : "已载入");
@@ -547,6 +554,7 @@ public partial class MainWindow : Window
 
         TbxTranslation.IsEnabled = false;
         LineNumPanel.Visibility = Visibility.Collapsed;
+        AnnRailPanel.Visibility = Visibility.Collapsed;
         PreviewLineNumPanel.Visibility = Visibility.Collapsed;
         TxtTrPath.Text = "";
         TxtEmptyTitle.Text = title;
@@ -725,6 +733,7 @@ public partial class MainWindow : Window
             BtnPreview.Content = "回到编辑";
             TbxTranslation.Visibility = Visibility.Collapsed;
             LineNumPanel.Visibility = Visibility.Collapsed;
+            AnnRailPanel.Visibility = Visibility.Collapsed;
             PreviewDoc.Visibility = Visibility.Visible;
             PreviewLineNumPanel.Visibility = Visibility.Visible;
             QueuePreviewLineNumbers();      // 切过来之后按段摆行号（等布局完成）
@@ -736,7 +745,9 @@ public partial class MainWindow : Window
         _previewRail?.Clear();
         TbxTranslation.Visibility = Visibility.Visible;
         LineNumPanel.Visibility = Visibility.Visible;
+        AnnRailPanel.Visibility = Visibility.Visible;
         QueueEditorLineNumbers();
+        QueueEditorBadges();                // 回到编辑页：角标按当前排版重摆
         BtnPreview.Content = "预览";
     }
 

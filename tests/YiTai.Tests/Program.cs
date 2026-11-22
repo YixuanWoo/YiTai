@@ -19,6 +19,8 @@
 //   22    工作计时显示挪状态栏（T-34，源码锚）
 //   23    英文省略号边界：点间带空格 . . . / 三点收尾引号括号 / 大写新句（T-35）
 //   24    复制当前句的成功/失败反馈：提示音波形 + 反馈接线源码锚（T-37）
+//   25-27 批注锚点与角标、译文预览按行分段、行号对齐（源码锚为主）
+//   28    编辑页底部留白 + 内联批注：归一化偏移↔TextBox 索引折算、留白口径、源码锚（T-46558fdd）
 //
 // 退出码 0 = 全过，1 = 有失败。
 // ============================================================
@@ -1938,6 +1940,175 @@ if (annRenderSrc != null)
           && ar2.Contains("badge.ToolTip = body", StringComparison.Ordinal));
     Check("源码锚：角标 Tag 不是 int（偏移反查/切句只认 int Tag，锚点不被污染）",
           !ar2.Contains("Tag = slice.End", StringComparison.Ordinal));
+}
+
+// ============================================================
+// 28. 编辑页底部留白 + 内联批注（T-46558fdd）
+// ============================================================
+// 为什么测这个：这两件事都长在界面层（TextBox 的 Padding、右侧角标的 Canvas），
+// 但两处最容易出错的其实是纯逻辑：
+//   ① 归一化偏移（\r\n 只算一个 \n）↔ TextBox 原始索引（一个换行两个字符）的折算；
+//   ② "小半页"留白到底该给多少（比例 45%、下限 200、正文视口至少 160）。
+// 这两条抽成 Core 的纯函数钉死；界面接线只留源码锚，不靠像素。
+
+// ---- 28.1 归一化偏移 ↔ TextBox 原始索引 ----
+string crlfRaw = "第一句。\r\n第二句。\r\n第三句。";
+string crlfNorm = AnnotationStore.Normalize(crlfRaw);
+
+Check("折算：CRLF 稿归一化后正好少 2 个字符（两个换行各少一个）",
+      crlfRaw.Length == crlfNorm.Length + 2, $"{crlfRaw.Length}/{crlfNorm.Length}");
+
+Check("折算：归一化偏移 0/5/10/15 → 原始索引 0/6/12/16（末尾落在原文长度）",
+      string.Join("/", new[] { 0, 5, 10, 15 }.Select(o => TextIndex.ToRaw(crlfRaw, o))) == "0/6/12/16",
+      string.Join("/", new[] { 0, 5, 10, 15 }.Select(o => TextIndex.ToRaw(crlfRaw, o))));
+
+Check("折算：原始索引 0/6/12/16 → 归一化偏移 0/5/10/14（互逆）",
+      string.Join("/", new[] { 0, 6, 12, 16 }.Select(o => TextIndex.ToNormalized(crlfRaw, o))) == "0/5/10/14",
+      string.Join("/", new[] { 0, 6, 12, 16 }.Select(o => TextIndex.ToNormalized(crlfRaw, o))));
+
+Check("折算：落在 \\r 与 \\n 之间的半格位置停在换行符之前（不跳一行）",
+      TextIndex.ToNormalized(crlfRaw, 5) == 4 && TextIndex.ToNormalized(crlfRaw, 11) == 9,
+      $"{TextIndex.ToNormalized(crlfRaw, 5)}/{TextIndex.ToNormalized(crlfRaw, 11)}");
+
+int rawAtSecond = TextIndex.ToRaw(crlfRaw, crlfNorm.IndexOf("第二句", StringComparison.Ordinal));
+Check("折算：换算出来的原始下标正好指到那一段字（不差一位）",
+      rawAtSecond == 6 && crlfRaw.Substring(rawAtSecond, 3) == "第二句",
+      rawAtSecond + " → " + (rawAtSecond >= 0 && rawAtSecond + 3 <= crlfRaw.Length ? crlfRaw.Substring(rawAtSecond, 3) : "越界"));
+
+string lfRaw = "第一句。\n第二句。\n";
+Check("折算：本来就是 \\n 的稿子，两种坐标一一相同（折算不改老行为）",
+      TextIndex.ToRaw(lfRaw, 5) == 5 && TextIndex.ToNormalized(lfRaw, 5) == 5
+      && TextIndex.ToRaw(lfRaw, 9) == 9);
+
+string mixedRaw = "甲\r\n乙\n丙";
+Check("折算：裸 \\n 与 \\r\\n 混排也逐段数对（2/3/4 → 3/4/5）",
+      TextIndex.ToRaw(mixedRaw, 2) == 3 && TextIndex.ToRaw(mixedRaw, 3) == 4 && TextIndex.ToRaw(mixedRaw, 4) == 5,
+      string.Join("/", new[] { 2, 3, 4 }.Select(o => TextIndex.ToRaw(mixedRaw, o))));
+
+var selRange = TextIndex.ToNormalizedRange(crlfRaw, 0, 6);   // 选中"第一句。"加它后面的换行
+Check("折算：选区（原始 0..6）→ 归一化 (0,5)，选中的字一个字不多不少",
+      selRange.Start == 0 && selRange.End == 5
+      && crlfNorm.Substring(selRange.Start, selRange.End - selRange.Start) == "第一句。\n",
+      $"{selRange.Start}/{selRange.End}");
+
+Check("折算：越界不炸（负数给 0、超长给末尾）",
+      TextIndex.ToRaw(crlfRaw, -3) == 0
+      && TextIndex.ToRaw(crlfRaw, 999) == crlfRaw.Length
+      && TextIndex.ToNormalized(crlfRaw, -1) == 0
+      && TextIndex.ToNormalized(crlfRaw, 999) == crlfNorm.Length);
+
+// ---- 28.2 末尾留白口径 ----
+Check("留白：800 高的编辑区 → 底部 360px（约 45%，小半页）",
+      Math.Abs(EditorMetrics.BottomPadding(800) - 360) < 0.001, EditorMetrics.BottomPadding(800).ToString("F0"));
+
+Check("留白：窗口矮时有下限 200px（400 高 → 200）",
+      Math.Abs(EditorMetrics.BottomPadding(400) - 200) < 0.001, EditorMetrics.BottomPadding(400).ToString("F0"));
+
+Check("留白：窗口拉高仍按比例（1600 → 720，不是写死像素）",
+      Math.Abs(EditorMetrics.BottomPadding(1600) - 720) < 0.001, EditorMetrics.BottomPadding(1600).ToString("F0"));
+
+Check("留白：正文视口至少留 160px（240 高 → 只让 80）",
+      Math.Abs(EditorMetrics.BottomPadding(240) - 80) < 0.001, EditorMetrics.BottomPadding(240).ToString("F0"));
+
+Check("留白：还没排出版（0 / NaN）时给下限，不炸",
+      EditorMetrics.BottomPadding(0) == 200
+      && EditorMetrics.BottomPadding(double.NaN) == 200);
+
+// ---- 28.3 源码锚：接线对了，正文一个字没动 ----
+string? edAnnSrc = FindUp("src\\YiTai.App\\MainWindow.EditorAnnotations.cs");
+string? annRailSrc = FindUp("src\\YiTai.App\\AnnotationRail.cs");
+string? textIndexSrc2 = FindUp("src\\YiTai.Core\\Text\\TextIndex.cs");
+string? editorMetricsSrc = FindUp("src\\YiTai.Core\\Text\\EditorMetrics.cs");
+
+Check("TextIndex.cs / EditorMetrics.cs / AnnotationRail.cs / MainWindow.EditorAnnotations.cs 都在",
+      textIndexSrc2 != null && editorMetricsSrc != null && annRailSrc != null && edAnnSrc != null);
+
+if (edAnnSrc != null)
+{
+    string ea = File.ReadAllText(edAnnSrc);
+
+    Check("源码锚：底部留白只改 Padding 下边（上/左/右原样）",
+          ea.Contains("EditorMetrics.BottomPadding(", StringComparison.Ordinal)
+          && ea.Contains("new Thickness(pad.Left, pad.Top, pad.Right, bottom)", StringComparison.Ordinal));
+
+    Check("源码锚：留白绝不往正文写空行（这个文件里不给 TbxTranslation.Text 赋值）",
+          !ea.Contains("TbxTranslation.Text =", StringComparison.Ordinal)
+          && !ea.Contains("TbxTranslation.AppendText", StringComparison.Ordinal));
+
+    Check("源码锚：编辑页右键菜单（加批注用当前选区）",
+          ea.Contains("OnEditorContextMenuOpening", StringComparison.Ordinal)
+          && ea.Contains("AddAnnotationForEditor", StringComparison.Ordinal)
+          && ea.Contains("TbxTranslation.SelectionStart", StringComparison.Ordinal));
+
+    Check("源码锚：角标换算走 TextIndex.ToRaw（不把归一化偏移直接喂给 TextBox）",
+          ea.Contains("TextIndex.ToRaw(raw, v.Start)", StringComparison.Ordinal)
+          && ea.Contains("GetRectFromCharacterIndex(", StringComparison.Ordinal));
+
+    Check("源码锚：未定位（-1）不画角标（只画 Anchored 的）",
+          ea.Contains("!v.Anchored) continue", StringComparison.Ordinal));
+
+    Check("源码锚：滚动只平移角标，不重算（ScrollTo）",
+          ea.Contains("_annRail?.ScrollTo(e.VerticalOffset)", StringComparison.Ordinal));
+
+    Check("源码锚：右键保住选区（TextBox 右键会清空选区，菜单靠还原才点得动）",
+          ea.Contains("RestoreSelectionAroundClick", StringComparison.Ordinal)
+          && ea.Contains("GetCharacterIndexFromPoint(", StringComparison.Ordinal)
+          && ea.Contains("TbxTranslation.Select(start, _lastSelLength)", StringComparison.Ordinal));
+
+    Check("源码锚：留白区不飘号码/角标（两列都裁到正文视口，且用 Clip 不改 Height）",
+          ea.Contains("ClipToHeight(LineNumClip, visible)", StringComparison.Ordinal)
+          && ea.Contains("ClipToHeight(AnnRailPanel, visible)", StringComparison.Ordinal)
+          && !ea.Contains("LineNumClip.Height =", StringComparison.Ordinal));
+}
+
+if (annRailSrc != null)
+{
+    string ar3 = File.ReadAllText(annRailSrc);
+    Check("源码锚：角标是独立窄边栏里的 Border（Canvas + 平移），悬停即读正文",
+          ar3.Contains("TranslateTransform", StringComparison.Ordinal)
+          && ar3.Contains("Canvas.SetTop(badge, top)", StringComparison.Ordinal)
+          && ar3.Contains("ToolTip = BuildTip(", StringComparison.Ordinal));
+
+    Check("源码锚：角标 Canvas 不自己裁剪（按局部坐标裁会把平移后的角标裁没）",
+          !ar3.Contains("_canvas.ClipToBounds = true", StringComparison.Ordinal));
+}
+
+if (railSrc != null)
+{
+    string rail2 = File.ReadAllText(railSrc);
+    Check("源码锚：行号轨能按行号取内容坐标（角标量不到时借同一套实测兜底）",
+          rail2.Contains("public bool TryGetLineY(", StringComparison.Ordinal));
+}
+
+if (annUiSrc != null)
+{
+    string au2 = File.ReadAllText(annUiSrc);
+    Check("源码锚：定位不再强制切预览（编辑页里直接选中并滚过去）",
+          au2.Contains("LocateAnnotationInEditor(view)", StringComparison.Ordinal)
+          && !au2.Contains("if (!_previewing) OnTogglePreview", StringComparison.Ordinal));
+}
+
+if (annXamlSrc != null)
+{
+    string ax3 = File.ReadAllText(annXamlSrc);
+    Check("源码锚：右侧批注窄边栏单独占一列，不压在正文列上",
+          ax3.Contains("x:Name=\"AnnRailPanel\" Grid.Column=\"2\"", StringComparison.Ordinal)
+          && ax3.Contains("x:Name=\"AnnRailCanvas\"", StringComparison.Ordinal));
+
+    Check("源码锚：预览页原样保留（还是那一块 FlowDocumentScrollViewer，没删）",
+          ax3.Contains("x:Name=\"PreviewDoc\"", StringComparison.Ordinal)
+          && ax3.Contains("FlowDocumentScrollViewer", StringComparison.Ordinal));
+
+    Check("源码锚：行号栏多了一层裁剪（留白一压，号码不许画进空白里）",
+          ax3.Contains("x:Name=\"LineNumClip\"", StringComparison.Ordinal));
+}
+
+if (mainWinSrc != null)
+{
+    string mw2 = File.ReadAllText(mainWinSrc);
+    Check("源码锚：切预览/回编辑时角标边栏跟着收放（不是一直压在预览上）",
+          mw2.Contains("AnnRailPanel.Visibility", StringComparison.Ordinal)
+          && mw2.Contains("QueueEditorBadges();", StringComparison.Ordinal));
 }
 
 Console.WriteLine();

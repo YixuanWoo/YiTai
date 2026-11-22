@@ -3,14 +3,17 @@
 // ============================================================
 //
 // 功能边界（本单只做这些）：
-//   · 在「译文」的渲染视图（预览）里选中文字 → 右键「为选中文字加批注…」；
-//   · 批注处正文可见（橙色虚线下划线 + 极浅底），鼠标悬停直接显示批注正文；
-//   · 「批注」按钮打开本页批注列表，可定位 / 改 / 删；
+//   · 编辑页（TextBox）里选中文字 → 右键「为选中文字加批注…」（2026-11-22 起，
+//     不再要求切到预览页）；预览页 / 对照栏的加注能力原样保留；
+//   · 批注处看得见：预览与对照栏是橙色虚线＋极浅底＋◆角标；编辑页因为塞不进
+//     行内 Span，改在右侧窄边栏亮一个小菱形（AnnotationRail.cs），悬停即显示正文；
+//   · 「批注」按钮打开本页批注列表，可定位 / 改 / 删；定位不再强制切预览；
 //   · 存 .yitai\annotations.json（新增文件，不改任何既有结构），关掉重开还在。
 //
-// 为什么挂在「预览」上：
-//   编辑区是 TextBox，插不进带 ToolTip 的行内 Span；预览/对照栏是 FlowDocument，
+// 为什么编辑页不能把批注"包进文字里"：
+//   编辑区是原生 TextBox，插不进带 ToolTip 的行内 Span；预览/对照栏是 FlowDocument，
 //   批注必须"包在文字里"才能跟着字号、切栏、滚动一起走，也才悬停得到。
+//   所以编辑页换一条路：正文一个字不改，角标画在正文右边的独立窄边栏里。
 //
 // 对照栏里如果放的正好是本项目的译文，同样能看到并加批注（同一份 annotations.json）：
 //   「切栏 / 改字号」这类操作在对照栏上才有，批注不跟着丢是这单的硬要求。
@@ -241,6 +244,7 @@ public partial class MainWindow
         RefreshPreview();
         ScrollPreviewTo(item.Start);
 
+        RefreshEditorBadgesNow();   // 预览加完，编辑页角标也立刻出现
         Status($"已加批注（本页 {AnnotationStore.ItemsFor(_annState, CurrentAnnotationKey()).Count} 条）");
         RefreshPanelIfOpen();
     }
@@ -270,6 +274,7 @@ public partial class MainWindow
         SaveAnnotations();
         RefreshPreview();
         RefreshPaneAnnotations();
+        RefreshEditorBadgesNow();   // 编辑页右侧角标跟着改
         RefreshPanelIfOpen();
         Status("批注已改（译文一个字没动）");
     }
@@ -281,6 +286,7 @@ public partial class MainWindow
         SaveAnnotations();
         RefreshPreview();
         RefreshPaneAnnotations();
+        RefreshEditorBadgesNow();   // 编辑页右侧角标跟着删
         RefreshPanelIfOpen();
         Status("批注已删（只动 annotations.json，译文一个字没动）");
     }
@@ -313,7 +319,13 @@ public partial class MainWindow
     {
         if (view == null || !view.Anchored) return;
 
-        if (!_previewing) OnTogglePreview(this, new RoutedEventArgs());
+        // 在编辑页也能定位（2026-11-22）：不再强制切到预览 —— 预览只是可选视图
+        if (!_previewing)
+        {
+            LocateAnnotationInEditor(view);
+            return;
+        }
+
         ScrollPreviewTo(view.Start);
         Status("已定位到批注");
     }
@@ -399,6 +411,7 @@ public partial class MainWindow
         RefreshOne(pane);
         Status($"已加批注（这份译文现在 {AnnotationStore.ItemsFor(_annState, pane.AnnKey).Count} 条）");
         RefreshPreview();       // 预览要是也开着同一篇，一并刷新
+        RefreshEditorBadgesNow();
         RefreshPanelIfOpen();
     }
 }
