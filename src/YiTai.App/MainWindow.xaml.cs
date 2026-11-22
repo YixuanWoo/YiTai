@@ -377,6 +377,7 @@ public partial class MainWindow : Window
         _loading = true;
         TbxTranslation.Text = _doc.TextLf;
         _loading = false;
+        ScrollEditorToTop();   // 换稿子回到开头（外层滚动器不会因为换了 Text 自己归零）
 
         _dirty = false;
         _autoSave.Stop();
@@ -545,6 +546,7 @@ public partial class MainWindow : Window
         _loading = true;
         TbxTranslation.Text = "";
         _loading = false;
+        ScrollEditorToTop();
 
         _dirty = false;
         _autoSave.Stop();
@@ -731,7 +733,7 @@ public partial class MainWindow : Window
         {
             RefreshPreview();
             BtnPreview.Content = "回到编辑";
-            TbxTranslation.Visibility = Visibility.Collapsed;
+            EditorOuterScroller.Visibility = Visibility.Collapsed;   // 编辑区连同外层滚动器一起收起来
             LineNumPanel.Visibility = Visibility.Collapsed;
             AnnRailPanel.Visibility = Visibility.Collapsed;
             PreviewDoc.Visibility = Visibility.Visible;
@@ -743,7 +745,7 @@ public partial class MainWindow : Window
         PreviewDoc.Visibility = Visibility.Collapsed;
         PreviewLineNumPanel.Visibility = Visibility.Collapsed;
         _previewRail?.Clear();
-        TbxTranslation.Visibility = Visibility.Visible;
+        EditorOuterScroller.Visibility = Visibility.Visible;
         LineNumPanel.Visibility = Visibility.Visible;
         AnnRailPanel.Visibility = Visibility.Visible;
         QueueEditorLineNumbers();

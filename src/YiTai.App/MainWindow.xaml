@@ -175,8 +175,8 @@
                             <!-- 注意：Canvas 自己**不能**开 ClipToBounds —— 它按局部坐标裁，
                                  号码的 Y 是"内容坐标"（几千像素），一裁就全没了；
                                  裁剪交给外面这个 Border（它按父坐标裁，平移后正好卡住视口）。
-                                 里层 LineNumClip 的高度在代码里跟着"正文视口"走：底部留白那一段
-                                 是空白的，不许有号码飘在里面（留白一改就会露出来）。 -->
+                                 整块可视区都是正文（留白是文末可滚内容，不在可视区里挖洞），
+                                 所以 LineNumClip 不再按"正文视口"改高度，就让它占满这一列。 -->
                             <Border x:Name="LineNumClip" ClipToBounds="True">
                                 <Canvas x:Name="LineNumCanvas"/>
                             </Border>
@@ -191,9 +191,23 @@
                             <Canvas x:Name="PreviewLineNumCanvas"/>
                         </Border>
 
-                        <TextBox x:Name="TbxTranslation" Grid.Column="1" Style="{StaticResource DocBox}"
-                                 IsEnabled="False" TextChanged="OnTranslationChanged"
-                                 SelectionChanged="OnTranslationSelectionChanged"/>
+                        <!-- 译文编辑区：滚动交给**外层** ScrollViewer，TextBox 自己随内容长高、不滚。
+                             为什么不是让 TextBox 自己滚（上一版就是那么错的）：WPF 原生 TextBox 的
+                             底部 Padding 会把内层可视区挖短一块，而不是给文末加可滚内容 —— 结果是
+                             下半屏变一条永久白带，正文永远进不去（T-6225b8e8 根因）。
+                             现在留白是文末真实存在的可滚内容（Padding 计入 Extent），整块可视区
+                             都是正文；行号栏 / 角标栏改挂这个外层滚动器联动。 -->
+                        <ScrollViewer x:Name="EditorOuterScroller" Grid.Column="1"
+                                      VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled"
+                                      Focusable="False"
+                                      ClipToBounds="True">
+                            <TextBox x:Name="TbxTranslation" Style="{StaticResource DocBox}"
+                                     IsEnabled="False" TextChanged="OnTranslationChanged"
+                                     SelectionChanged="OnTranslationSelectionChanged"
+                                     VerticalScrollBarVisibility="Disabled"
+                                     HorizontalScrollBarVisibility="Disabled"/>
+                        </ScrollViewer>
                         <FlowDocumentScrollViewer x:Name="PreviewDoc" Grid.Column="1"
                                                   Visibility="Collapsed"
                                                   IsToolBarVisible="False" IsSelectionEnabled="True"

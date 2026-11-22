@@ -11,7 +11,7 @@
 | 依赖 | Core 零第三方依赖；App 只有 `Microsoft.Web.WebView2`（PDF 原件渲染，运行时随 Edge 安装） |
 | 分支 | `master`（CI 已上线：`build-and-test` workflow，push/PR 到 master 自动跑，见 T-13；`ci-pending` 是旧分支，不合并） |
 | 构建 | 0 警告 0 错误 |
-| 冒烟测试 | **409 项全过**（`.\build.ps1`，退出码 0） |
+| 冒烟测试 | **417 项全过**（`.\build.ps1`，退出码 0） |
 | 发布 | `.\build.ps1 -Release` → `dist\YiTai.exe`（约 60MB 单文件，自包含） |
 | 未完成 | T-15 签名、T-16 检查更新、T-17 大文件性能、T-18 英文界面（T-14 release.ps1 已完成，远端挂 Release 未接） |
 | 用户数据 | **不在仓库里**。真实译本在用户自己的项目文件夹；仓库只有 `samples\demo` |
@@ -125,7 +125,7 @@
 | `Text\SentenceIndex.cs` / `RangeMath.cs` / `TextStats.cs` | 切句、区间运算、字数 |
 | `Text\LineMap.cs` | 行号口径（纯函数）：`\r\n→\n` 归一化、行首下标、偏移→逻辑行号（1 起）。行号栏与预览行号共用这一份，别再各算各的 |
 | `Text\TextIndex.cs` | 归一化偏移（`\n`）↔ TextBox 原始索引（`\r\n` 两字符）的折算（纯函数）。**任何把批注偏移喂给 `SelectionStart` / `GetRectFromCharacterIndex` 之前都过它** |
-| `Text\EditorMetrics.cs` | 编辑页几何口径：末尾留白 = 控件高 45%、下限 200、正文视口至少 160（纯数字） |
+| `Text\EditorMetrics.cs` | 编辑页几何口径：末尾留白 = **外层滚动器可视高**的 45%、下限 200、视口至少留 160 给正文（纯数字） |
 | `CopyCue.cs` | 复制成功/失败的提示音（纯计算合成 16 位单声道 WAV，零依赖） |
 
 `src\YiTai.App`（只碰界面）：
@@ -142,8 +142,8 @@
 | `MainWindow.CopyFeedback.cs` | 复制当前句的当场确认：浮条动画（`CopyToast`）+ 提示音播放器（`SoundPlayer`） |
 | `AnnotationRender.cs` | 批注 → `Span` 包层（橙色虚线下划线 + 极浅底 + ToolTip）；与 `==高亮==` 合成的唯一处 |
 | `MainWindow.Annotations.cs` | 批注的加/改/删、本页面板、译文预览与对照栏的批注挂载与回贴 |
-| `MainWindow.EditorAnnotations.cs` | 编辑页里的批注：底部留白（只改 `Padding`，不写空行）、右侧角标轨的摆位/滚动、编辑页右键菜单（加/改/删/列表）、编辑页定位 |
-| `AnnotationRail.cs` | 编辑页右侧 22px 窄边栏的角标轨：`◆` 悬停显示正文、点击弹「定位/改/删」；只画到正文视口（留白区不许飘角标） |
+| `MainWindow.EditorAnnotations.cs` | 编辑页里的批注：底部留白（只改 `Padding`，不写空行；空白是文末真实可滚内容）、角标轨的摆位/滚动、光标跟随视野、编辑页右键菜单（加/改/删/列表）、编辑页定位 |
+| `AnnotationRail.cs` | 编辑页右侧 22px 窄边栏的角标轨：`◆` 悬停显示正文、点击弹「定位/改/删」；只按实测内容坐标摆位，滚到哪儿都不许叠第二份偏移 |
 | `AnnotationWindows.cs` | 「加批注 / 改批注」与「本页批注」两个窗 |
 | `Theme.xaml` | 样式单一真源（改公共样式先想清楚影响面） |
 | `Diag.cs` / `App.xaml.cs` | 全局异常兜底 + `diag.log` |
@@ -503,10 +503,8 @@
 1. **写到很后面时，译文区下方没有空白**：光标贴在屏幕最底下，想往下看两句只能自己敲空行。
    这单的做法是**只改 `TbxTranslation.Padding` 的下边**，正文一个字不动（字数、进度、批注偏移、
    行号全部不受影响），口径收在 `Text\EditorMetrics.cs`：控件高的 45%、下限 200px、正文视口至少 160px。
-   为什么这样能留白：`TextBox` 的底部 `Padding` 会把内层 `ScrollViewer` 的可视区压短，
-   控件底部那一段就是空白；光标到末尾时正好落在视口底边，下方就是那截留白。
-   **必须按控件高度算**，不能按内层视口高度算 —— 视口高度本身被 `Padding` 压短，拿它算会自我压缩
-   （实测 45% 会收敛成 31%）。
+   ⚠ **上面这套解释已被 8.11（T-c819e5d1）的探针实测推翻**：`Padding` 并不增加 `ExtentHeight`，
+   只是把内层视口压短，下半屏是"死白带"；留白现在改成外层滚动器的真实可滚余量，见 8.11。
 2. **批注只能在预览页看/改/删**：编辑页是原生 `TextBox`，塞不进带 `ToolTip` 的行内 `Span`。
    这单不碰正文，改在正文**右边一格 22px 的固定窄边栏**里画橙色小菱形 `◆`（`AnnotationRail.cs`）：
    与批注所在行同高、悬停显示批注正文、点一下弹「定位 / 改 / 删」；编辑页右键补了
@@ -523,6 +521,8 @@
 - **留白区里飘东西**：`Padding` 一压，正文视口比控件矮，行号与角标会画进下方留白（号码 14..24
   浮在空白里）。改为给行号轨与角标轨设 `Clip` 到正文视口高（**用 Clip 不改高度**；改成设 `Height`
   会把 `Canvas` 的测量高度变成 0，整栏直接看不见 —— 也踩过一次）。
+  ⚠ **这套 Clip 已在 8.11 里整段删掉**：那是给"死白带"打的补丁；新方案整块可视区都是正文，
+  不需要也不允许再把两列裁短（冒烟有反向源码锚钉着）。
 
 **真机复测**（Debug + Release 都跑过，`%TEMP%` 沙箱 120 行长文、4 条批注，`YITAI_CONFIG_DIR`
 指到临时目录，不碰真实 settings）：
@@ -553,6 +553,53 @@
 1. 角标本想画在编辑区右侧的浮层 `Canvas` 上，实测会压住正文右端的选中与输入（硬要求是
    "不挡选中、不挡输入"）。改为正文列之外独立占一格 22px 窄边栏 —— 角标再显眼也压不到字。
 2. 行号轨与角标轨的裁剪用 `Clip` 而不是改 `Height`（原因见上，改高度会让 `Canvas` 测量成 0）。
+
+## 8.11 交接验收记录（2026-11-22，T-c819e5d1：编辑页留白返工 —— 真滚动内容）
+
+**为什么要返工**：8.10 的"改底部 `Padding`"被董事会判成糊弄。CTO 的 UIA 探针实测（500px 高控件设
+`Padding.Bottom=225`）：内层 `ScrollViewer` 视口 `490 → 265`，`ExtentHeight` **4591.1 一点没变**。
+也就是说 `Padding` 不增加可滚内容，只是把内层视口挖短 —— 下半屏成了一条永久白带：滚到中间看不见
+下方正文，留白比例却"达标"，验收正好被骗过去。
+
+**改法（一句话）**：把滚动主体从 `TextBox` 内层搬到**外层 `ScrollViewer`**，`TextBox` 随内容长高、
+自己不再滚，`Padding.Bottom` 因此计入 `ExtentHeight`，文末那截留白才变成**真实可滚内容**。
+
+- `MainWindow.xaml`：`TbxTranslation` 外面包一层 `EditorOuterScroller`（外层 `Auto`、内层竖/横
+  `Disabled`）；`LineNumClip` 不再按"正文视口"裁，就占满一列。
+- `MainWindow.EditorAnnotations.cs`：留白改按**外层视口高**算（`EditorOuterScroller?.ViewportHeight`）；
+  删掉 `ClipToHeight`（死白带没了，两列不用裁）；角标 `y = r.Y` 不再叠 `VerticalOffset`（外层滚动后
+  `TextBox` 自己不平移，叠了就是双份）；新增 `EnsureEditorCaretVisible`：光标在末尾直接滚到底、
+  其余位置只做最小滚动（`TextBox` 自己不滚，没人替它跟视野了）。
+- `MainWindow.LineNumbers.cs`：`_editorScroller ??= EditorOuterScroller`（不再去模板里找
+  `PART_ContentHost`），行号 Y 同样不再叠偏移。
+- `MainWindow.xaml.cs`：切预览收起外层滚动器；换稿 `ScrollEditorToTop()`（外层滚动器不会因为
+  `Text` 变了就归零）。
+- `Text\EditorMetrics.cs`：常量与公式一字未改，只改注释语义（同一个数，现在是"文末可滚余量"）。
+
+**真机复测**（`%TEMP%\yt-c819` 沙箱副本 + `YITAI_CONFIG_DIR` 重定向，第 10 章 2048 字 / 55 行，
+窗口 1500×910 → 外层视口 **687px**，`TextBox` 随内容长到 **2521px**）：
+
+| 项 | 实测 |
+|---|---|
+| 首屏整块可视区 | 墨迹 215→888（视口 202→889），**一整屏正文、底部无白带** |
+| 滚到中部 | 墨迹 217→888 连续 26 行，**上下都有正文** |
+| 文末最后一行 | 视口内 Y **320→340**（46.6%→49.5%），**完整可见、无遮挡** |
+| 光标（末行空行） | 视口内 Y **349**（50.8%）；下方余量 **318px = 46.3%** |
+| 连续回车 3 次后 | 光标 389（56.6%），下方余量 278px = **40.5%**（仍在 25~55%） |
+| 手敲空行 | **零新增**：复测后正文 2048 字、sha `850395570a5ef3f6…` 与原稿一致（回车是测试打的，已 `Ctrl+Z` 还原） |
+| 行号对齐 | 像素级：号码墨迹 top vs 正文墨迹 top **−2…0 px**（中段 17 行、文末 9 行）；UIA 框顶口径 3~5px（差在字形基线，不是错位） |
+| 预览页行号 | 17 行，`delta 1~4px`，未回归 |
+| 批注等标 | 编辑页右栏 ◆ 可见，悬停 `ToolTip` 读到「原句…问题 M03｜漏译…」全文 |
+| 第 10 章 29 条 | **22 定位 / 7 未定位**（与上轮基线一致，`AnnotationStore` 未改）；7 条 `IndexOf=-1` 逐条证实内容漂移 |
+| 第 13 章 17 条 | **11 定位 / 6 未定位**（同上；6 条 `IndexOf=-1`） |
+
+**门禁**：`build.ps1 -Release` 退出码 0；Debug/Release 构建 **0 警告 0 错误**；冒烟 **409 → 417** 全过
+（不是删测试凑数：把"裁到正文视口"那条反向改成"不许再裁"，另加 8 条外层滚动源码锚）。
+`dist\YiTai.exe` 已出新包（62,170,170 字节 / 59.3MB，sha256 `1C1831AC56DD9400…`）。
+
+**没收口的一条**：根目录 `YiTai.exe` 没能同步 —— 屋主 15:53 启动的那个译台（PID 29620）正占着文件。
+红线规定不许杀真人在跑的 YiTai 进程，所以只留了警告。**屋主关掉译台后重跑一次 `.\build.ps1 -Release`，
+或手动 `Copy-Item dist\YiTai.exe .\YiTai.exe -Force`，根目录那份就跟上了。**
 
 ## 9. 需要人拍板的事
 

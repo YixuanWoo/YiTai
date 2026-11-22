@@ -13,6 +13,12 @@
 // 折行、换字号、拉窄栏位全由 WPF 排版给答案，行号不再自己估一遍。
 // 旧实现（估算折行宽度 + 抄 VerticalOffset）在栏一拉窄就逐行往上漂，
 // 根因是估算宽度没扣 DocBox 的左右 Padding（18+14=32px）。
+//
+// ★ T-c819e5d1 起：编辑区的滚动主体是**外层** ScrollViewer（EditorOuterScroller），
+//   TextBox 随内容长高、自己不滚。所以
+//     · _editorScroller 指向外层那一个（不再去 TextBox 模板里找 PART_ContentHost）；
+//     · GetRectFromCharacterIndex 给出的 Y 已经是内容坐标，行号/角标都不用再加偏移；
+//     · viewport / offset 一律取外层的 ViewportHeight / VerticalOffset。
 // ============================================================
 
 using System;
@@ -27,7 +33,7 @@ namespace YiTai.App;
 
 public partial class MainWindow
 {
-    private ScrollViewer? _editorScroller;    // TbxTranslation 内层滚动器（PART_ContentHost）
+    private ScrollViewer? _editorScroller;    // 编辑区**外层**滚动器（EditorOuterScroller）
     private ScrollViewer? _previewScroller;   // PreviewDoc 内层滚动器
     private LineNumRail? _editorRail;
     private LineNumRail? _previewRail;
@@ -51,15 +57,20 @@ public partial class MainWindow
         };
         TbxTranslation.SizeChanged += (_, _) => QueueEditorLineNumbers();
         TbxTranslation.Loaded += (_, _) => AttachEditorScroller();
+        EditorOuterScroller.Loaded += (_, _) => AttachEditorScroller();
         PreviewDoc.Loaded += (_, _) => AttachPreviewScroller();
     }
 
     // ---------------------------------------------------------------- 编辑页
 
-    /// <summary>模板应用之后才能找到内层 ScrollViewer；找到后绑滚动、并刷一次行号。</summary>
+    /// <summary>
+    /// 编辑区的滚动器就是 XAML 里那个外层 ScrollViewer；它一到位就绑滚动、并刷一次行号。
+    /// （上一版是等 TextBox 模板建好再去里面找 PART_ContentHost；现在滚动权在外层，
+    ///  TexBox 自己的滚动已经关掉了。）
+    /// </summary>
     private void AttachEditorScroller()
     {
-        _editorScroller ??= FindDescendantScrollViewer(TbxTranslation);
+        _editorScroller ??= EditorOuterScroller;
         if (_editorScroller == null) return;
 
         _editorScroller.ScrollChanged -= OnEditorScrolled;
@@ -155,7 +166,7 @@ public partial class MainWindow
 
             if (!double.IsNaN(y))
             {
-                rows.Add((line, y + offset, h));   // 换成"内容坐标"，滚动时整层平移即可
+                rows.Add((line, y, h));   // y 已是内容坐标（TextBox 自己不滚，不会随滚动平移）
                 lastY = y;
                 lastH = h;
             }

@@ -2055,10 +2055,68 @@ if (edAnnSrc != null)
           && ea.Contains("GetCharacterIndexFromPoint(", StringComparison.Ordinal)
           && ea.Contains("TbxTranslation.Select(start, _lastSelLength)", StringComparison.Ordinal));
 
-    Check("源码锚：留白区不飘号码/角标（两列都裁到正文视口，且用 Clip 不改 Height）",
-          ea.Contains("ClipToHeight(LineNumClip, visible)", StringComparison.Ordinal)
-          && ea.Contains("ClipToHeight(AnnRailPanel, visible)", StringComparison.Ordinal)
+    // 上一版这里钉的是"两列都裁到正文视口，给白块让路"。T-c819e5d1 返工后那条做法被判糊弄：
+    // 裁短 + 底部 Padding 只是把内层视口挖成白带，新方案整块可视区都是正文，没有死白带，
+    // 所以这两列不许再被裁到"正文视口"，只保留父 Border 到列边为止的常规裁剪。
+    Check("源码锚：不再把行号/角标列裁到「正文视口」（新方案整块可视区都是正文，没有死白带）",
+          !ea.Contains("ClipToHeight(", StringComparison.Ordinal)
           && !ea.Contains("LineNumClip.Height =", StringComparison.Ordinal));
+}
+
+// ---- 28.4 外层滚动架构（T-c819e5d1）：留白必须是文末真实可滚内容 ----
+// 上一版的错是把 45% 写进「固定高度 TextBox 的底部 Padding」。探针实测（控件高 500 设 pad 225）：
+// 内层 ScrollViewer 视口 490→265、ExtentHeight 4591.1 完全不变 —— 白块把"留白比例"的验收
+// 糊弄过去了，代价是下半屏正文永久看不见。下面几条源码锚钉住新口径的接线事实。
+if (annXamlSrc != null)
+{
+    string ax4 = File.ReadAllText(annXamlSrc);
+
+    int outerAt = ax4.IndexOf("x:Name=\"EditorOuterScroller\"", StringComparison.Ordinal);
+    int boxAt = ax4.IndexOf("x:Name=\"TbxTranslation\"", StringComparison.Ordinal);
+
+    Check("源码锚：编辑区滚动主体是外层 ScrollViewer（TextBox 包在它里面）",
+          outerAt >= 0 && boxAt > outerAt);
+
+    Check("源码锚：TextBox 自己不再滚（内层竖/横滚动条都关掉，滚动权交给外层）",
+          ax4.Contains("VerticalScrollBarVisibility=\"Disabled\"", StringComparison.Ordinal)
+          && ax4.Contains("HorizontalScrollBarVisibility=\"Disabled\"", StringComparison.Ordinal));
+}
+
+if (editorMetricsSrc != null)
+{
+    string em = File.ReadAllText(editorMetricsSrc);
+    Check("源码锚：留白的语义写清楚了（文末真实可滚余量，不是从视口里挖一块）",
+          em.Contains("可滚", StringComparison.Ordinal)
+          && em.Contains("ExtentHeight", StringComparison.Ordinal));
+}
+
+if (edAnnSrc != null)
+{
+    string ea2 = File.ReadAllText(edAnnSrc);
+
+    Check("源码锚：留白按外层滚动器的可视高度算（不再按 TextBox 自身高度，它已随内容长高）",
+          ea2.Contains("EditorOuterScroller?.ViewportHeight", StringComparison.Ordinal)
+          && ea2.Contains("EditorMetrics.BottomPadding(viewport)", StringComparison.Ordinal));
+
+    Check("源码锚：角标 Y 直接用实测内容坐标（外层滚动后 TextBox 不再平移，叠加偏移就是双份）",
+          ea2.Contains("y = r.Y;", StringComparison.Ordinal)
+          && !ea2.Contains("r.Y + offset", StringComparison.Ordinal));
+
+    Check("源码锚：光标跑出屏幕时由代码把外层滚过去（TextBox 自己不滚，没人替它跟视野）",
+          ea2.Contains("EnsureEditorCaretVisible", StringComparison.Ordinal)
+          && ea2.Contains("ScrollToVerticalOffset(max)", StringComparison.Ordinal));
+}
+
+if (lineNumSrc != null)
+{
+    string ln = File.ReadAllText(lineNumSrc);
+
+    Check("源码锚：行号也改挂外层滚动器（不再去 TextBox 模板里找内层 PART_ContentHost）",
+          ln.Contains("_editorScroller ??= EditorOuterScroller", StringComparison.Ordinal));
+
+    Check("源码锚：行号 Y 是实测内容坐标，不再叠滚动偏移（叠了就是双份，滚起来逐行漂）",
+          ln.Contains("rows.Add((line, y, h))", StringComparison.Ordinal)
+          && !ln.Contains("rows.Add((line, y + offset, h))", StringComparison.Ordinal));
 }
 
 if (annRailSrc != null)
@@ -2099,7 +2157,7 @@ if (annXamlSrc != null)
           ax3.Contains("x:Name=\"PreviewDoc\"", StringComparison.Ordinal)
           && ax3.Contains("FlowDocumentScrollViewer", StringComparison.Ordinal));
 
-    Check("源码锚：行号栏多了一层裁剪（留白一压，号码不许画进空白里）",
+    Check("源码锚：行号栏保留父级裁剪层（Canvas 不自己裁，裁到列边为止）",
           ax3.Contains("x:Name=\"LineNumClip\"", StringComparison.Ordinal));
 }
 
