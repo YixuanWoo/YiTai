@@ -6,7 +6,14 @@
 //
 //   { "Version": 1,
 //     "Panes":   [ { "Kind":3, "Path":"sources\\ch03.md", "Label":"ch03.md", "Zoom":1.0 } ],
-//     "Weights": [ 1.0, 1.0, 1.2 ] }
+//     "Weights": [ 1.0, 1.0, 1.2 ],
+//     "TransIndex": 2 }
+//
+// 只增键不改键（老文件读不回来过，见 RefDocSpec 头注释的"Kind"那段）：
+//   · Panes[] 里的 Mode（""=文件栏 / "browser"=浏览器栏）是新增键；
+//   · TransIndex（译文栏在组合里的位置，0..Panes.Count；-1 = 没记过 = 末尾）是新增键。
+//   旧文件既没有 Mode 也没有 TransIndex：读出来就是"文件栏 + 译文栏在最右"，
+//   与升级前完全一样，不会被清空。
 //
 // 为什么不放全局 settings.json：
 //   1. 栏位是"这本书我上次怎么对照着看"，跟着项目走才对；
@@ -30,11 +37,17 @@ public sealed class PaneLayout
 {
     public int Version { get; set; } = 1;
 
-    /// <summary>从左到右的对照栏。译文栏不在里面：它永远在最右，且只有一栏。</summary>
+    /// <summary>从左到右的对照栏（资料 / PDF / 浏览器）。译文栏不在里面：它只有一栏，位置见 TransIndex。</summary>
     public List<RefDocSpec> Panes { get; set; } = new();
 
-    /// <summary>各栏宽度比例（依次是 各对照栏…、译文栏）。空 = 用默认比例。</summary>
+    /// <summary>各栏宽度比例（按组合顺序：各对照栏…、译文栏）。空 = 用默认比例。</summary>
     public List<double> Weights { get; set; } = new();
+
+    /// <summary>
+    /// 译文栏在组合里的位置：它前面有几个对照栏（0..Panes.Count）。
+    /// -1 = 这份文件没记过（旧版 .yitai\panes.json 就没有这个键）→ 归一成末尾，也就是"译文栏在最右"。
+    /// </summary>
+    public int TransIndex { get; set; } = -1;
 }
 
 public static class PaneLayoutStore

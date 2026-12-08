@@ -4,14 +4,18 @@
 //
 // 摆在窗口里的是这样一排：
 //
-//   [资料] [另一种语言的译文] [PDF 原件] …… [译文]
-//     ↑ 可增减、可左右调、可换成任意文件      ↑ 钉死在最右，只有它能写
+//   [资料] [另一种语言的译文] [PDF 原件] [浏览器] …… [译文]
+//     ↑ 可增减、可左右调、可换成任意文件           ↑ 只有它能写；位置可换，默认最右
 //
-// 三条规矩（写死在代码里，不做成开关）：
-//   1. 译文永远最右。对照栏只能在自己这一侧挪，挪不过译文。
+// 四条规矩（写死在代码里，不做成开关）：
+//   1. 译文栏默认最右（老工程升级后仍在最右），但可以用栏头的 ◀ ▶ 和其它栏换位；
+//      位置记在 PaneLayout.TransIndex（Compose/Normalize 那套数学在 Core\Project\PaneOrder.cs）。
+//      对照栏挪不过译文栏：拖到译文栏那一格就停住，不会"隔栏跳过去"。
 //   2. 对照栏只读，但会"画"出来：Markdown 的加粗、标题、列表、代码块都渲染，
 //      不是一堆星号。多开几栏是为了"看得见"，不是为了"都能改"。
 //   3. 每栏各记各的。关掉软件再打开，还是上次那几栏、上次的文件、上次的显示比例。
+//   4. 浏览器栏也是一栏：能开网页、能滚、能点链接，但不参与"译到哪了"那套
+//      （Markable=false、不挂进度事件、不进活动栏），栏头用地址栏顶替文件下拉。
 //
 // 缩放（70%~250%）只改这一栏的字号基准，然后用 FlowDocument 按当前栏宽重画：
 // 放大是"字变大、行重新折"，不是把内容拉宽挤出栏外。
@@ -25,6 +29,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -47,7 +52,13 @@ public partial class MainWindow
 
     private readonly List<PaneView> _panes = new();
 
-    /// <summary>各栏宽度比例（依次 对照栏…、译文栏）；空 = 用默认。</summary>
+    /// <summary>
+    /// 译文栏在组合里的位置：它前面有几个对照栏（0.._panes.Count）。
+    /// -1 = 没记过 = 末尾（老工程升级后译文栏仍在最右）；用之前一律过 PaneOrder.Normalize。
+    /// </summary>
+    private int _transIndex = -1;
+
+    /// <summary>各栏宽度比例（按组合顺序：各对照栏…、译文栏）；空 = 用默认。</summary>
     private List<double> _weights = new();
 
     /// <summary>下拉里还有一项「打开别的文件…」，选中它只是去弹对话框，不是真换了文档。</summary>
@@ -125,6 +136,25 @@ public partial class MainWindow
         /// </summary>
         public Microsoft.Web.WebView2.Wpf.WebView2? PdfView;
 
+        /// <summary>
+        /// 这一栏如果是浏览器栏（Spec.Mode="browser"），正文是它；栏头那条地址框也挂在这儿。
+        /// 与 PdfView 互斥：一栏只可能是一种。
+        /// </summary>
+        public Microsoft.Web.WebView2.Wpf.WebView2? Browser;
+
+        /// <summary>地址框（只有浏览器栏有）：回车打开，导航完成后回填真实 URL。</summary>
+        public TextBox? Address;
+
+        public Button? BackButton;
+
+        public Button? ForwardButton;
+
+        /// <summary>这一栏的 WebView2 已经建好（PDF 与浏览器共用同一个环境，见 WebViewHost.cs）。</summary>
+        public bool WebReady;
+
+        /// <summary>建环境只许干一次：连点 / 重建栏时第二次直接等这一份，别并发建（会白屏）。</summary>
+        public Task? InitTask;
+
         /// <summary>这一栏当前排出来的正文。底栏"译到 X/Y 字"要用它数非空白字，改竖线时不必再读一遍文件。</summary>
         public string PaneText = "";
 
@@ -159,16 +189,20 @@ public partial class MainWindow
     /// <summary>窗口刚建好：先摆一栏空的；打开项目时再按项目记忆替换。</summary>
     private void InitPanes()
     {
+        DisposeAllPaneWeb();
         _panes.Clear();
         _panes.Add(NewPane(new RefDocSpec()));
+        _transIndex = -1;   // 没记过 = 末尾
         RebuildPanes();
     }
 
     /// <summary>换项目时调用：恢复这个项目上次的栏位，没有就按项目现状摆出来。</summary>
     private void LoadPanesForProject()
     {
+        DisposeAllPaneWeb();
         _panes.Clear();
         _weights.Clear();
+        _transIndex = -1;
 
         string root = _store?.Root ?? "";
 
@@ -185,6 +219,9 @@ public partial class MainWindow
             }
 
             foreach (double d in layout.Weights) _weights.Add(d);
+
+            // 老文件没有这个键 → -1 → 归一成末尾：译文栏还在最右，位置不被打乱
+            _transIndex = layout.TransIndex;
         }
         else
         {
@@ -217,6 +254,9 @@ public partial class MainWindow
 
         if (_panes.Count == 0)
             _panes.Add(NewPane(new RefDocSpec()));
+
+        // 位置收进合法范围：没记过（-1）或越界 → 末尾，也就是"译文栏在最右"
+        _transIndex = PaneOrder.Normalize(_transIndex, _panes.Count);
 
         RebuildPanes();
 
@@ -309,6 +349,10 @@ public partial class MainWindow
     {
         var spec = CloneSpec(s);
 
+        // 浏览器栏的 Path 是网址（也可能是空 = 内置首页），不是文件：
+        // 别拿它去项目目录里找，更别折成绝对路径（那会把 https://… 折成一串本地路径）。
+        if (IsBrowserSpec(spec)) return spec;
+
         if (spec.Path.Length == 0) return spec;
 
         // 旧记录可能是相对项目根的路径，也可能是 sources\ 里的文件名
@@ -355,6 +399,7 @@ public partial class MainWindow
             layout.Panes.Add(spec);
         }
         layout.Weights = new List<double>(_weights);
+        layout.TransIndex = PaneOrder.Normalize(_transIndex, _panes.Count);   // 译文栏在哪儿，跟栏位一起记住
 
         try { PaneLayoutStore.Save(_store.Root, layout); }
         catch (Exception) { /* 记不住也不能打断干活 */ }
@@ -384,18 +429,30 @@ public partial class MainWindow
     // ================================================================ 排版
 
     /// <summary>
-    /// 重建整排：清掉所有列和子元素，按 _panes 顺序重新摆一遍，
-    /// 最后把译文栏钉到最右。
+    /// 重建整排：清掉所有列和子元素，按"组合顺序"重新摆一遍。
+    ///
+    /// 组合顺序 = PaneOrder.Compose(_transIndex, _panes.Count)：格子里的 -1 放译文栏，
+    /// 其余数字依次放 _panes[i]，每两格之间夹一条可拖的分隔条。
+    /// （旧做法是"先把对照栏全摆完，最后把译文栏钉在最右"——那是译文栏不能动的时候。）
     ///
     /// 之所以敢整排重建：一栏就是"一个只读 TextBox + 一个下拉"，
     /// 重建代价极小，而增量挪动反而容易让列号错位。
+    /// PDF / 浏览器这两种栏里有 WebView2：重建时先把旧的释放掉，不然开开关关会堆 msedgewebview2.exe。
     /// </summary>
-    private void RebuildPanes()
+    private void RebuildPanes(bool resetWeights = false)
     {
-        CaptureWidths();
+        // 换位（译文栏挪一格、对照栏换位）之后旧比例对应的是旧格子，留着只会让宽栏跑到别处去；
+        // 这种时候要"按新顺序重排默认比例"，而不是把旧宽度硬贴上去。
+        if (resetWeights) _weights.Clear();
+        else CaptureWidths();
 
-        PanesGrid.ColumnDefinitions.Clear();
         PanesGrid.Children.Clear();
+        PanesGrid.ColumnDefinitions.Clear();
+
+        // 旧控件已经不在可视树里了，现在释放它们的 WebView2 最安全（坑 4：进程泄漏）
+        DisposeAllPaneWeb();
+
+        _transIndex = PaneOrder.Normalize(_transIndex, _panes.Count);
 
         if (_panes.Count == 0)
         {
@@ -410,44 +467,50 @@ public partial class MainWindow
             return;
         }
 
-        int need = _panes.Count + 1;
+        var order = PaneOrder.Compose(_transIndex, _panes.Count);
+        int need = order.Count;
         int col = 0;
 
-        for (int i = 0; i < _panes.Count; i++)
+        for (int slot = 0; slot < order.Count; slot++)
         {
+            int paneIndex = order[slot];
+
             PanesGrid.ColumnDefinitions.Add(new ColumnDefinition
             {
-                Width = StarFor(i, need),
-                MinWidth = 200,
+                Width = StarFor(slot, need),
+                MinWidth = paneIndex < 0 ? 320 : 200,
             });
 
-            var root = BuildPane(_panes[i], i);
-            _panes[i].Root = root;
-            Grid.SetColumn(root, col);
-            PanesGrid.Children.Add(root);
-            col++;
-
-            PanesGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var splitter = new GridSplitter
+            if (paneIndex < 0)
             {
-                Style = (Style)FindResource("SplitterThin"),
-                ResizeBehavior = GridResizeBehavior.PreviousAndNext,
-                ResizeDirection = GridResizeDirection.Columns,
-            };
-            Grid.SetColumn(splitter, col);
-            PanesGrid.Children.Add(splitter);
+                Grid.SetColumn(TransPane, col);
+                PanesGrid.Children.Add(TransPane);
+            }
+            else
+            {
+                var root = BuildPane(_panes[paneIndex], paneIndex);
+                _panes[paneIndex].Root = root;
+                Grid.SetColumn(root, col);
+                PanesGrid.Children.Add(root);
+            }
             col++;
+
+            // 每两格之间一条分隔条（最后一格后面不插）
+            if (slot < order.Count - 1)
+            {
+                PanesGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var splitter = new GridSplitter
+                {
+                    Style = (Style)FindResource("SplitterThin"),
+                    ResizeBehavior = GridResizeBehavior.PreviousAndNext,
+                    ResizeDirection = GridResizeDirection.Columns,
+                };
+                Grid.SetColumn(splitter, col);
+                PanesGrid.Children.Add(splitter);
+                col++;
+            }
         }
-
-        PanesGrid.ColumnDefinitions.Add(new ColumnDefinition
-        {
-            Width = StarFor(_panes.Count, need),
-            MinWidth = 320,
-        });
-
-        Grid.SetColumn(TransPane, col);
-        PanesGrid.Children.Add(TransPane);
 
         RefreshPanes();
     }
@@ -457,8 +520,9 @@ public partial class MainWindow
         if (_weights.Count == need && _weights[index] > 0)
             return new GridLength(_weights[index], GridUnitType.Star);
 
-        // 默认：对照栏等分，译文栏略宽（要写字，也要看得见段）
-        return index == need - 1
+        // 默认：对照栏等分，译文栏略宽（要写字，也要看得见段）。
+        // 判据是"译文栏所在那一格"，不是最后一格 —— 否则译文栏挪到中间就变窄了。
+        return index == PaneOrder.Normalize(_transIndex, _panes.Count)
             ? new GridLength(1.25, GridUnitType.Star)
             : new GridLength(1, GridUnitType.Star);
     }
@@ -491,6 +555,9 @@ public partial class MainWindow
 
     private Border BuildPane(PaneView pane, int index)
     {
+        // 浏览器栏有自己的一张脸：栏头是地址栏（不放文件下拉），正文是 WebView2。
+        if (IsBrowserPane(pane)) return BuildBrowserPane(pane, index);
+
         var border = new Border
         {
             Background = (Brush)FindResource("BgCard"),
@@ -607,61 +674,29 @@ public partial class MainWindow
         pane.MissingText = missText;
 
         // ---------------------------------------------------------- 底部：字数 + 缩放
-        var footBar = new Border { Padding = new Thickness(12, 1, 6, 3) };
-
-        var foot = new DockPanel();
-
-        var footTools = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-
-        footTools.Children.Add(MiniButton("−", "缩小这一栏（Ctrl+滚轮也行）", () => ChangeZoom(index, -ZoomStep)));
-
-        var zoomButton = MiniButton(Pct(Math.Clamp(pane.Spec.Zoom, MinZoom, MaxZoom)),
-                                    "点一下回到 100%", () => ResetZoom(index));
-        zoomButton.MinWidth = 46;
-        pane.ZoomLabel = zoomButton;
-        footTools.Children.Add(zoomButton);
-
-        footTools.Children.Add(MiniButton("+", "放大这一栏（Ctrl+滚轮也行）", () => ChangeZoom(index, +ZoomStep)));
-
-        DockPanel.SetDock(footTools, Dock.Right);
-        foot.Children.Add(footTools);
-
-        var footInfo = new TextBlock
-        {
-            FontSize = 11,
-            Foreground = (Brush)FindResource("TextFaint"),
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        pane.Caption = footInfo;
-        foot.Children.Add(footInfo);
-
-        footBar.Child = foot;
-        DockPanel.SetDock(footBar, Dock.Bottom);
-        dock.Children.Add(footBar);
+        dock.Children.Add(BuildFootBar(pane, index));
 
         // ---------------------------------------------------------- 正文：Markdown / 纯文本 / PDF 原件
         // PDF 这一栏不排文字，直接让 Edge 内核把原件画出来 —— 图、分栏、页码、字体全在，
         // 因为你要的是"看这本书"，不是"看这本书被我抽成的一串字"。
         if (IsPdfPath(pane.Spec.Path))
         {
-            var web = new Microsoft.Web.WebView2.Wpf.WebView2
-            {
-                // 别把缓存写进程序目录（单文件版会在一堆 PDF 旁边生成 EBWebView 文件夹）
-                CreationProperties = new Microsoft.Web.WebView2.Wpf.CoreWebView2CreationProperties
-                {
-                    UserDataFolder = System.IO.Path.Combine(
-                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                        "YiTai", "WebView2"),
-                },
-            };
+            var web = new Microsoft.Web.WebView2.Wpf.WebView2();
 
+            // ★ 不再给控件设 CreationProperties：那样会用它自己的用户数据目录**隐式**建一个环境，
+            //   和 PDF/浏览器共用的那个环境撞在一起（invalid state / 白屏，坑 2）。
+            //   用户数据目录仍由 WebViewHost 指定（%LOCALAPPDATA%\YiTai\WebView2），路径没变。
             pane.PdfView = web;
             dock.Children.Add(web);
+
+            // ★ 必须等控件进了可视树再 EnsureCoreWebView2Async（坑 3：not in visual tree 异常）。
+            //   Loaded 之后控件才有窗口句柄，这是唯一安全的时机。
+            web.Loaded += async (_, _) =>
+            {
+                if (!await EnsureWebAsync(pane, web)) return;
+                if (!_panes.Contains(pane)) return;   // 初始化期间这一栏被关了
+                ApplyPdfSource(pane);
+            };
 
             border.Child = dock;
             return border;
@@ -756,6 +791,362 @@ public partial class MainWindow
         return border;
     }
 
+    /// <summary>底部条：字数 / 页标题 + 缩放。文件栏与浏览器栏共用一份，免得两处各写一遍。</summary>
+    private Border BuildFootBar(PaneView pane, int index)
+    {
+        var footBar = new Border { Padding = new Thickness(12, 1, 6, 3) };
+
+        var foot = new DockPanel();
+
+        var footTools = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        footTools.Children.Add(MiniButton("−", "缩小这一栏（Ctrl+滚轮也行）", () => ChangeZoom(index, -ZoomStep)));
+
+        var zoomButton = MiniButton(Pct(Math.Clamp(pane.Spec.Zoom, MinZoom, MaxZoom)),
+                                    "点一下回到 100%", () => ResetZoom(index));
+        zoomButton.MinWidth = 46;
+        pane.ZoomLabel = zoomButton;
+        footTools.Children.Add(zoomButton);
+
+        footTools.Children.Add(MiniButton("+", "放大这一栏（Ctrl+滚轮也行）", () => ChangeZoom(index, +ZoomStep)));
+
+        DockPanel.SetDock(footTools, Dock.Right);
+        foot.Children.Add(footTools);
+
+        var footInfo = new TextBlock
+        {
+            FontSize = 11,
+            Foreground = (Brush)FindResource("TextFaint"),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        pane.Caption = footInfo;
+        foot.Children.Add(footInfo);
+
+        footBar.Child = foot;
+        DockPanel.SetDock(footBar, Dock.Bottom);
+        return footBar;
+    }
+
+    /// <summary>
+    /// 浏览器栏：栏头不放文件下拉，换成一条地址栏（◀ 后退 / ▶ 前进 / ⟳ 刷新 / ✕ 关闭 + 地址框）。
+    /// 为什么不把「浏览器」塞进栏类型下拉：多一步，而且那个下拉里混着最近打开的文件和历史译文，
+    /// 第一次用的人根本不会去那里找一个"新功能"。
+    /// </summary>
+    private Border BuildBrowserPane(PaneView pane, int index)
+    {
+        var border = new Border
+        {
+            Background = (Brush)FindResource("BgCard"),
+            BorderBrush = (Brush)FindResource("Line"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+        };
+
+        var dock = new DockPanel();
+
+        var head = new Border
+        {
+            BorderBrush = (Brush)FindResource("Line"),
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Padding = new Thickness(8, 6, 6, 5),
+        };
+
+        var headDock = new DockPanel();
+
+        var tools = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        var back = MiniButton("◀", "后退（上一页）", () => BrowserBack(pane));
+        var forward = MiniButton("▶", "前进（下一页）", () => BrowserForward(pane));
+        var reload = MiniButton("⟳", "刷新这一页", () => BrowserReload(pane));
+        var close = MiniButton("✕", "关掉这一栏", () => RemovePane(index));
+
+        back.IsEnabled = false;
+        forward.IsEnabled = false;
+        pane.BackButton = back;
+        pane.ForwardButton = forward;
+
+        tools.Children.Add(back);
+        tools.Children.Add(forward);
+        tools.Children.Add(reload);
+        tools.Children.Add(close);
+
+        DockPanel.SetDock(tools, Dock.Right);
+        headDock.Children.Add(tools);
+
+        var addr = new TextBox
+        {
+            Text = pane.Spec.Path,
+            FontSize = 12.5,
+            VerticalAlignment = VerticalAlignment.Center,
+            Padding = new Thickness(6, 3, 6, 3),
+            ToolTip = "输入网址回车打开；裸域名（含点、没写 https://）会自动补上",
+        };
+        addr.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Enter) return;
+            e.Handled = true;
+            NavigateFromAddressBar(pane);
+        };
+        pane.Address = addr;
+        headDock.Children.Add(addr);
+
+        head.Child = headDock;
+        DockPanel.SetDock(head, Dock.Top);
+        dock.Children.Add(head);
+
+        dock.Children.Add(BuildFootBar(pane, index));
+
+        var web = new Microsoft.Web.WebView2.Wpf.WebView2();
+        pane.Browser = web;
+
+        // 页面里点链接、地址栏回车、前进后退，最后都会落到这里：回填真实 URL、启停两个箭头
+        web.NavigationCompleted += (_, _) => AfterBrowserNavigated(pane);
+
+        // 与 PDF 栏同一个时机：控件进了可视树（Loaded）再建 CoreWebView2，且走共用环境
+        web.Loaded += async (_, _) =>
+        {
+            if (!await EnsureWebAsync(pane, web)) return;
+            if (!_panes.Contains(pane)) return;
+            NavigateBrowserToSpec(pane);
+        };
+
+        // Ctrl+滚轮也缩放这一栏（跟文件栏一个手感）
+        web.PreviewMouseWheel += (_, e) =>
+        {
+            if (Keyboard.Modifiers != ModifierKeys.Control) return;
+            ChangeZoom(index, e.Delta > 0 ? ZoomStep : -ZoomStep);
+            e.Handled = true;
+        };
+
+        dock.Children.Add(web);
+
+        border.Child = dock;
+        return border;
+    }
+
+    // ================================================================ WebView2：环境 / 释放 / 导航
+
+    /// <summary>这一栏是不是浏览器栏（Mode="browser"）。文件栏是空串。</summary>
+    private static bool IsBrowserPane(PaneView pane)
+        => IsBrowserSpec(pane.Spec);
+
+    private static bool IsBrowserSpec(RefDocSpec spec)
+        => string.Equals(spec.Mode, "browser", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 懒建共用的 CoreWebView2Environment，然后把这个控件的 CoreWebView2 建起来。
+    /// 每栏只干一次：连点 / 重建时第二次等第一份，不并发建（并发建会 invalid state / 白屏）。
+    /// 调用前必须确保控件已经在可视树里（坑 3）。
+    /// </summary>
+    private async Task<bool> EnsureWebAsync(PaneView pane, Microsoft.Web.WebView2.Wpf.WebView2 web)
+    {
+        if (pane.WebReady) return true;
+
+        if (pane.InitTask == null) pane.InitTask = InitWebCoreAsync(pane, web);
+
+        try { await pane.InitTask; }
+        catch (Exception) { /* 建不起来就保持白屏 + 底栏说明，不崩 */ }
+
+        return pane.WebReady;
+    }
+
+    private async Task InitWebCoreAsync(PaneView pane, Microsoft.Web.WebView2.Wpf.WebView2 web)
+    {
+        try
+        {
+            // 共用环境：整个进程只有一个（WebViewHost），同一个用户数据目录下多控件各建各的会白屏
+            var env = await WebViewHost.EnvironmentAsync();
+
+            if (web.CoreWebView2 == null)
+                await web.EnsureCoreWebView2Async(env);
+
+            if (!_panes.Contains(pane)) return;   // 等的时候这一栏被关了：别再动它
+            pane.WebReady = web.CoreWebView2 != null;
+        }
+        catch (Exception)
+        {
+            // 没装 WebView2 运行时 / 数据目录不可写 / 控件已释放：都当"这一栏用不了"，
+            // 不让它把整个窗口带崩（PDF 栏的老行为也是不崩）
+            pane.WebReady = false;
+        }
+    }
+
+    /// <summary>
+    /// 释放一栏里的 WebView2。关栏、换栏型、整排重建都要走这里 ——
+    /// 不释放就会把 msedgewebview2.exe 一茬一茬堆起来（坑 4）。
+    /// </summary>
+    private void DisposePaneWeb(PaneView pane)
+    {
+        try { pane.Browser?.Dispose(); } catch (Exception) { }
+        try { pane.PdfView?.Dispose(); } catch (Exception) { }
+
+        pane.Browser = null;
+        pane.PdfView = null;
+        pane.WebReady = false;
+        pane.InitTask = null;
+    }
+
+    private void DisposeAllPaneWeb()
+    {
+        foreach (var p in _panes) DisposePaneWeb(p);
+    }
+
+    /// <summary>PDF 栏：环境建好之后才设 Source（先设 Source 会触发隐式初始化，和共用环境打架）。</summary>
+    private void ApplyPdfSource(PaneView pane)
+    {
+        var web = pane.PdfView;
+        if (web == null || !pane.WebReady) return;
+
+        string path = pane.Spec.Path;
+        if (!File.Exists(path)) return;
+
+        try
+        {
+            web.ZoomFactor = Math.Clamp(pane.Spec.Zoom, MinZoom, MaxZoom);
+
+            var uri = new Uri(path);
+            if (web.Source == null || web.Source.AbsoluteUri != uri.AbsoluteUri)
+                web.Source = uri;
+        }
+        catch (Exception)
+        {
+            // 路径里有怪异字符导致 URI 建不出来：不崩，底栏已经写明文件名
+        }
+    }
+
+    /// <summary>照这一栏的 Spec 决定显示什么：空 = 内置首页，有网址 = 打开它。</summary>
+    private void NavigateBrowserToSpec(PaneView pane)
+    {
+        var web = pane.Browser;
+        if (web == null || !pane.WebReady) return;
+
+        string url = pane.Spec.Path.Trim();
+
+        if (url.Length == 0)
+        {
+            web.NavigateToString(WebViewHost.HomeHtml);
+            if (pane.Address != null) pane.Address.Text = "";
+            return;
+        }
+
+        try
+        {
+            var uri = new Uri(url);
+            if (web.Source == null || web.Source.AbsoluteUri != uri.AbsoluteUri)
+                web.Source = uri;
+        }
+        catch (Exception) { /* 网址畸形：底栏会说，不崩 */ }
+    }
+
+    /// <summary>地址栏回车：只接网址，不做搜索；裸域名补 https://，认不出来就明说。</summary>
+    private void NavigateFromAddressBar(PaneView pane)
+    {
+        var web = pane.Browser;
+        if (web == null) return;
+
+        if (!pane.WebReady)
+        {
+            Status("这一栏还在准备，稍等一下再回车");
+            return;
+        }
+
+        string url = WebAddress.Normalize(pane.Address?.Text);
+        if (url.Length == 0)
+        {
+            Status("输入完整网址，例如 https://example.com");
+            return;
+        }
+
+        pane.Spec.Path = url;
+        if (pane.Address != null) pane.Address.Text = url;
+        NavigateBrowserToSpec(pane);
+        SavePaneLayout();
+    }
+
+    private void AfterBrowserNavigated(PaneView pane)
+    {
+        var web = pane.Browser;
+        if (web == null) return;
+
+        string url = "";
+        string title = "";
+
+        try
+        {
+            url = web.Source?.AbsoluteUri ?? "";
+            title = web.CoreWebView2?.DocumentTitle ?? "";
+            if (pane.BackButton != null) pane.BackButton.IsEnabled = web.CanGoBack;
+            if (pane.ForwardButton != null) pane.ForwardButton.IsEnabled = web.CanGoForward;
+        }
+        catch (Exception) { }
+
+        // 内置首页（NavigateToString 出来的 about:blank）不算"用户的网址"：
+        // 地址栏留空、存盘也留空，下次打开还是首页；真实页面则把 URL 记回去并落盘。
+        bool isHome = url.Length == 0 || url.StartsWith("about:", StringComparison.OrdinalIgnoreCase);
+
+        if (pane.Address != null) pane.Address.Text = isHome ? "" : url;
+
+        if (!isHome)
+        {
+            pane.Spec.Path = url;
+            SavePaneLayout();   // 页面里点链接也算"上次停在哪"，重开项目能回到这里
+        }
+
+        UpdateBrowserCaption(pane, title, url, isHome);
+    }
+
+    private void BrowserBack(PaneView pane)
+    {
+        var web = pane.Browser;
+        if (web == null || !pane.WebReady) return;
+        try { if (web.CanGoBack) web.GoBack(); } catch (Exception) { }
+    }
+
+    private void BrowserForward(PaneView pane)
+    {
+        var web = pane.Browser;
+        if (web == null || !pane.WebReady) return;
+        try { if (web.CanGoForward) web.GoForward(); } catch (Exception) { }
+    }
+
+    private void BrowserReload(PaneView pane)
+    {
+        var web = pane.Browser;
+        if (web == null || !pane.WebReady) return;
+        try { web.Reload(); } catch (Exception) { }
+    }
+
+    private void UpdateBrowserCaption(PaneView pane, string title = "", string url = "", bool isHome = false)
+    {
+        if (pane.Caption == null) return;
+
+        if (title.Length == 0 && pane.Browser != null)
+        {
+            try { title = pane.Browser.CoreWebView2?.DocumentTitle ?? ""; } catch (Exception) { }
+        }
+        if (url.Length == 0 && pane.Browser != null)
+        {
+            try { url = pane.Browser.Source?.AbsoluteUri ?? ""; } catch (Exception) { }
+        }
+
+        // 内置首页的 <title> 是"浏览器栏"，报出去像没加载完；直接说"内置首页"更老实
+        string what = isHome
+            ? "内置首页"
+            : title.Length > 0 ? title : (url.Length > 0 ? url : "内置首页");
+
+        pane.BaseCaption = "浏览器 · " + what;
+        pane.Caption.Text = pane.BaseCaption;
+    }
+
     private Button MiniButton(string text, string tip, Action onClick)
     {
         var b = new Button
@@ -775,6 +1166,12 @@ public partial class MainWindow
 
     private void OnAddPane(object sender, RoutedEventArgs e) => AddPane();
 
+    private void OnAddBrowser(object sender, RoutedEventArgs e) => AddBrowserPane();
+
+    private void OnTransMoveLeft(object sender, RoutedEventArgs e) => MoveTransPane(-1);
+
+    private void OnTransMoveRight(object sender, RoutedEventArgs e) => MoveTransPane(+1);
+
     private void AddPane()
     {
         if (_panes.Count >= MaxRefPanes)
@@ -783,10 +1180,46 @@ public partial class MainWindow
             return;
         }
 
+        // 译文栏本来就在最右：新栏插到它左边，译文栏仍然最右
+        // （不这么算，一加栏译文栏就莫名其妙跑到中间去了）
+        bool transAtEnd = PaneOrder.Normalize(_transIndex, _panes.Count) >= _panes.Count;
+
         _panes.Add(NewPane(new RefDocSpec()));
+        if (transAtEnd) _transIndex = _panes.Count;
+
         _weights.Clear();   // 栏数变了，旧比例不适用
         RebuildPanes();
         SavePaneLayout();
+    }
+
+    /// <summary>
+    /// 新开一个浏览器栏：和「＋ 对照栏」并列的一栏，能开网页、能滚、能点链接。
+    /// 上限仍是 4 栏（浏览器栏也算一栏），满了给同一句提示。
+    /// 不需要额外装东西：走的是 PDF 栏已经在用的 WebView2（共用同一个环境，见 WebViewHost.cs）。
+    /// </summary>
+    private void AddBrowserPane()
+    {
+        if (_panes.Count >= MaxRefPanes)
+        {
+            Warn("最多 4 栏", $"对照栏最多 {MaxRefPanes} 个。再多每栏只剩一条缝，不如关掉一个、或者开第二个窗口。");
+            return;
+        }
+
+        bool transAtEnd = PaneOrder.Normalize(_transIndex, _panes.Count) >= _panes.Count;
+
+        _panes.Add(NewPane(new RefDocSpec
+        {
+            Mode = "browser",
+            Path = "",           // 空 = 内置首页（「在这一栏输入网址，回车打开」）
+            Label = "浏览器",
+            Zoom = 1.0,
+        }));
+        if (transAtEnd) _transIndex = _panes.Count;
+
+        _weights.Clear();
+        RebuildPanes();
+        SavePaneLayout();
+        Status("新开了一个浏览器栏：在上面那条地址栏里输入网址，回车打开");
     }
 
     /// <summary>
@@ -800,9 +1233,10 @@ public partial class MainWindow
         foreach (string p in paths)
         {
             // 已经有空栏就先填进空栏 —— 不然点一次"打开文件"就平白多长出一栏
+            // （浏览器栏的 Path 也是空的，但那是"内置首页"，不能拿文件去填它）
             PaneView? blank = null;
             foreach (var pane in _panes)
-                if (pane.Spec.Path.Length == 0) { blank = pane; break; }
+                if (pane.Spec.Path.Length == 0 && !IsBrowserPane(pane)) { blank = pane; break; }
 
             if (blank != null)
             {
@@ -853,10 +1287,21 @@ public partial class MainWindow
             _settings.RecentRefFiles.RemoveAt(_settings.RecentRefFiles.Count - 1);
     }
 
-    private void RemovePane(int index)    {
+    private void RemovePane(int index)
+    {
         if (index < 0 || index >= _panes.Count) return;
 
+        var gone = _panes[index];
         _panes.RemoveAt(index);
+
+        // 关栏就把这一栏的 WebView2 释放掉（坑 4：不释放会把 msedgewebview2.exe 堆起来）
+        DisposePaneWeb(gone);
+
+        // 译文栏的位置跟着挪：删掉的栏在译文栏左边，译文栏前面就少一个
+        int trans = PaneOrder.Normalize(_transIndex, _panes.Count + 1);
+        if (index < trans) trans--;
+        _transIndex = PaneOrder.Normalize(trans, _panes.Count);
+
         _weights.Clear();
         RebuildPanes();
         SavePaneLayout();
@@ -926,19 +1371,57 @@ public partial class MainWindow
         Status("这一栏改指着 " + newKey);
     }
 
-    /// <summary>和相邻的一栏换位。译文栏不参与换位，所以到边界就不动。</summary>
+    /// <summary>
+    /// 和相邻的一栏换位。挪不过译文栏 —— 到它那一格就停住：
+    /// 译文栏是唯一能写的那一栏，让资料栏跨到它右边去只会让"哪边是原文"变模糊。
+    /// </summary>
     private void MovePane(int index, int delta)
     {
         if (index < 0 || index >= _panes.Count) return;
 
-        int target = index + delta;
-        if (target < 0 || target >= _panes.Count) return;
+        var order = PaneOrder.Compose(_transIndex, _panes.Count);
+        int from = order.IndexOf(index);
+        if (from < 0) return;
 
-        var p = _panes[index];
-        _panes.RemoveAt(index);
-        _panes.Insert(target, p);
+        int to = from + delta;
+        if (to < 0 || to >= order.Count) return;   // 到头了：不动
+        if (order[to] < 0) return;                 // 对面是译文栏：不动，不跨过去
 
-        RebuildPanes();
+        ApplyPaneOrder(PaneOrder.Move(order, from, delta));
+    }
+
+    /// <summary>译文栏和左右相邻那一格换位（栏头的 ◀ ▶）。到首/尾就不动，按钮也会灰掉。</summary>
+    private void MoveTransPane(int delta)
+    {
+        int now = PaneOrder.Normalize(_transIndex, _panes.Count);
+        int next = Math.Clamp(now + delta, 0, _panes.Count);
+        if (next == now) return;
+
+        _transIndex = next;
+        RebuildPanes(resetWeights: true);   // 栏序变了，旧比例不适用
+        SavePaneLayout();
+
+        Status(next == 0
+            ? "译文栏已经挪到最左"
+            : next >= _panes.Count
+                ? "译文栏已经挪回最右"
+                : $"译文栏现在是第 {next + 1} 栏（左边 {next} 栏 / 右边 {_panes.Count - next} 栏）");
+    }
+
+    /// <summary>照组合顺序重排 _panes 与 _transIndex，然后整排重建。</summary>
+    private void ApplyPaneOrder(List<int> order)
+    {
+        var next = new List<PaneView>(order.Count);
+        foreach (int slot in order)
+            if (slot >= 0 && slot < _panes.Count) next.Add(_panes[slot]);
+
+        if (next.Count != _panes.Count) return;   // 顺序表不完整：宁可不动，不留半截改动
+
+        _panes.Clear();
+        _panes.AddRange(next);
+        _transIndex = PaneOrder.Normalize(PaneOrder.IndexOfTrans(order), _panes.Count);
+
+        RebuildPanes(resetWeights: true);   // 栏序变了，旧比例不适用
         SavePaneLayout();
     }
 
@@ -956,6 +1439,9 @@ public partial class MainWindow
         // 当前这几栏开着的东西（同一份文件只列一次）
         foreach (var p in _panes)
         {
+            // 浏览器栏的"Path"是网址，不是文件名：列进下拉只会冒出一行 https://…
+            if (IsBrowserPane(p)) continue;
+
             if (list.Exists(c => !c.Browse && SameSpec(c.Spec, p.Spec))) continue;
 
             string name = Path.GetFileName(p.Spec.Path);
@@ -1052,7 +1538,14 @@ public partial class MainWindow
     private void RefreshPanes()
     {
         foreach (var p in _panes) RefreshOne(p);
+
         BtnAddPane.IsEnabled = _panes.Count < MaxRefPanes;
+        BtnAddBrowser.IsEnabled = _panes.Count < MaxRefPanes;
+
+        int transSlot = PaneOrder.Normalize(_transIndex, _panes.Count);
+        TransMoveLeft.IsEnabled = transSlot > 0;
+        TransMoveRight.IsEnabled = transSlot < _panes.Count;
+
         RefreshMissingIndicator();   // 状态栏那句"N 个文件不在了"跟着一起更新
         ApplyActivePane();           // 栏重建之后，把"活动栏"的边框/圆点重新定一遍
     }
@@ -1060,6 +1553,10 @@ public partial class MainWindow
     private void RefreshOne(PaneView pane)
     {
         long t0 = Diag.Tick();
+
+        // 浏览器栏排在最前面分流：它既没有 PdfView 也没有 Body，
+        // 落到下面那句"Body == null 就 return"会变成一块不会动的白板（坑 5）。
+        if (IsBrowserPane(pane)) { RefreshBrowserPane(pane); return; }
 
         if (pane.PdfView != null) { RefreshPdfPane(pane); return; }
 
@@ -1192,6 +1689,9 @@ public partial class MainWindow
     /// PDF 栏：不打字、不抽文本，直接让 Edge 内核渲染原件。
     /// 代价是这栏拿不到"点在哪个字上"，所以它不出进度线 —— 要文字和进度线的那一栏，
     /// 把另一栏指着同一份文件（走文本模式）即可。
+    ///
+    /// ★ 环境没建好之前绝不碰 Source（坑 2：先设 Source 会触发隐式初始化，与共用环境打架 → 白屏）；
+    ///   真正设 Source 在控件 Loaded 之后（见 BuildPane 里的 web.Loaded）与 ApplyPdfSource。
     /// </summary>
     private void RefreshPdfPane(PaneView pane)
     {
@@ -1214,22 +1714,33 @@ public partial class MainWindow
             pane.Caption.Text = pane.BaseCaption;
         }
 
-        // 缩放按钮 / Ctrl+滚轮在这一栏调的是 PDF 的显示比例
-        double zoom = Math.Clamp(pane.Spec.Zoom, MinZoom, MaxZoom);
-        web.ZoomFactor = zoom;
-
         if (!exists) return;
 
-        try
-        {
-            var uri = new Uri(path);
-            if (web.Source == null || web.Source.AbsoluteUri != uri.AbsoluteUri)
-                web.Source = uri;
-        }
-        catch (Exception)
-        {
-            // 路径里有怪异字符导致 URI 建不出来：不崩，底栏已经写明文件名
-        }
+        // 已建好环境就当场设；还没建好就等 Loaded 那一步（它会读同一个 pane.Spec.Path）
+        if (pane.WebReady) ApplyPdfSource(pane);
+    }
+
+    /// <summary>
+    /// 浏览器栏：不参与"译到哪了"那一套（Markable=false、不切句、不挂批注、不进活动栏，坑 5），
+    /// 只负责把这一栏的地址与缩放跟 Spec 对齐。
+    /// </summary>
+    private void RefreshBrowserPane(PaneView pane)
+    {
+        pane.Markable = false;
+        pane.Sentences = null;
+        pane.AnnKey = "";
+        pane.ProgressKey = "";
+        pane.PaneText = "";
+
+        UpdateBrowserCaption(pane, isHome: pane.Spec.Path.Trim().Length == 0);
+
+        var web = pane.Browser;
+        if (web == null) return;
+
+        if (!pane.WebReady) return;
+
+        web.ZoomFactor = Math.Clamp(pane.Spec.Zoom, MinZoom, MaxZoom);
+        NavigateBrowserToSpec(pane);
     }
 
     /// <summary>一栏该显示什么。exists=false 表示这段字是提示语，不是文件内容。</summary>
@@ -1389,6 +1900,7 @@ public partial class MainWindow
     {
         Path = s.Path,
         Label = s.Label,
+        Mode = s.Mode,
         Zoom = s.Zoom,
     };
 

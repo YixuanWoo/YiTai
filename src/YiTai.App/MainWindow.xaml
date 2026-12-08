@@ -47,6 +47,8 @@
                 <MenuItem x:Name="MiNewTrans" Header="新建译文…" InputGestureText="Ctrl+Shift+N" Click="OnNewTranslation"/>
                 <MenuItem x:Name="MiImportTrans" Header="把已有文件收进来当译文…" Click="OnImportTranslation"/>
                 <MenuItem x:Name="MiOpenRef" Header="打开文件看（只读）…" Click="OnOpenRefFile"/>
+                <MenuItem x:Name="MiNewBrowser" Header="新开浏览器栏" Click="OnAddBrowser"
+                          ToolTip="和「＋ 浏览器」同一个动作：开一栏能看网页的对照栏"/>
                 <Separator/>
                 <MenuItem Header="退出" Click="OnExit"/>
             </MenuItem>
@@ -69,6 +71,9 @@
                     <Button x:Name="BtnAddPane" Content="＋ 对照栏" Style="{StaticResource Btn}"
                             Click="OnAddPane" Margin="0,0,8,0"
                             ToolTip="再加一栏：任何文件都能放进来，只读，不会进项目"/>
+                    <Button x:Name="BtnAddBrowser" Content="＋ 浏览器" Style="{StaticResource Btn}"
+                            Click="OnAddBrowser" Margin="0,0,8,0"
+                            ToolTip="再加一栏看网页：地址栏输入网址回车打开，能滚、能点链接、能后退前进"/>
                     <Button x:Name="BtnSave" Content="保存" Style="{StaticResource BtnAccent}"
                             Click="OnSave" Margin="0,0,8,0"/>
                     <Button x:Name="BtnOpenFile" Content="打开文件" Style="{StaticResource Btn}"
@@ -106,6 +111,18 @@
                     <Border DockPanel.Dock="Top" Padding="14,9,10,8"
                             BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1">
                         <DockPanel>
+                            <!-- 译文栏的位置不再是死的：◀ ▶ 与左右相邻那一栏换位，
+                                 位置记进 .yitai\panes.json 的 TransIndex，重启后还在那儿；
+                                 到最左/最右按钮自己灰掉（RefreshPanes 里管启停）。 -->
+                            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal"
+                                        VerticalAlignment="Center" Margin="0,0,4,0">
+                                <Button x:Name="TransMoveLeft" Content="◀" Style="{StaticResource BtnMini}"
+                                        Click="OnTransMoveLeft" ToolTip="把译文栏往前挪一栏（和左边那栏换位）"
+                                        Padding="5,2" MinWidth="22" Margin="0,0,2,0"/>
+                                <Button x:Name="TransMoveRight" Content="▶" Style="{StaticResource BtnMini}"
+                                        Click="OnTransMoveRight" ToolTip="把译文栏往后挪一栏（和右边那栏换位）"
+                                        Padding="5,2" MinWidth="22" Margin="0,0,8,0"/>
+                            </StackPanel>
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"
                                         VerticalAlignment="Center">
                                 <TextBlock x:Name="TxtTrPath" FontSize="11" MaxWidth="300"

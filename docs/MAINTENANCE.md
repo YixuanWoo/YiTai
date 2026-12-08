@@ -11,7 +11,7 @@
 | 依赖 | Core 零第三方依赖；App 只有 `Microsoft.Web.WebView2`（PDF 原件渲染，运行时随 Edge 安装） |
 | 分支 | `master`（CI 已上线：`build-and-test` workflow，push/PR 到 master 自动跑，见 T-13；`ci-pending` 是旧分支，不合并） |
 | 构建 | 0 警告 0 错误 |
-| 冒烟测试 | **417 项全过**（`.\build.ps1`，退出码 0） |
+| 冒烟测试 | **458 项全过**（`.\build.ps1`，退出码 0） |
 | 发布 | `.\build.ps1 -Release` → `dist\YiTai.exe`（约 60MB 单文件，自包含） |
 | 未完成 | T-15 签名、T-16 检查更新、T-17 大文件性能、T-18 英文界面（T-14 release.ps1 已完成，远端挂 Release 未接） |
 | 用户数据 | **不在仓库里**。真实译本在用户自己的项目文件夹；仓库只有 `samples\demo` |
@@ -104,6 +104,8 @@
 | 进度键 `rel:` / `abs:` | 同名不同目录必须互不覆盖；旧裸键迁移规则在 `ProgressStore` 文件头 |
 | 大文件卡顿（T-17） | 未实测；行号每次输入重建，必要时改增量 + 可见区节流 |
 | settings.json 可能被手改坏 | `AppSettings.Load` 已兜 null 集合；新增字段继续按"缺省即可用"设计 |
+| 浏览器栏的页面内历史会清 | 加/关/换位栏都会整排重建 WebView2（控件重新建），页面重加载、页面内的前进后退历史清空；地址栏那个 URL 会恢复。要保住历史得做"控件复用"，本轮没做 |
+| `msedgewebview2.exe` 会涨 | 正常情况下与 WebView2 控件数成正比（共用环境，每个控件约 1 个渲染进程）。关栏不降 → 先看 `RemovePane` / `RebuildPanes` 有没有走到 `DisposePaneWeb` |
 
 ## 7. 代码地图
 
@@ -116,9 +118,11 @@
 | `Project\ProjectStore.cs` | `project.json`、译文的新建/收进/改名、自然排序 |
 | `Project\ProjectLayout.cs` | **唯一拼路径的地方** |
 | `Project\ProgressStore.cs` | 进度键、旧键迁移与认领 |
-| `Project\PaneLayoutStore.cs` | `.yitai\panes.json` |
+| `Project\PaneLayoutStore.cs` | `.yitai\panes.json`（栏位 + 宽度比例 + `TransIndex`） |
+| `Project\PaneOrder.cs` | **整排怎么排**的纯数学：`Normalize`（`-1`→末尾）、`Compose`（组合顺序，`-1` = 译文栏）、`Move`（换位；越界原样不动）。界面只照这份顺序摆列，换位对不对不开窗口就能断言 |
 | `Project\AnnotationStore.cs` | `.yitai\annotations.json`：批注的读写（原子写）、按 quote 就近回贴锚点 |
 | `Text\AnnotationMath.cs` | 批注区间与 `==高亮==` 的切段（纯函数，无界面概念） |
+| `Text\WebAddress.cs` | 地址栏那一行字怎么变成网址（纯字符串）：带 scheme 照用、裸域名补 `https://`、`mailto:`/`javascript:` 之类不硬补、其余返回空串。**不做搜索** |
 | `Project\ProjectMeta.cs` | 项目数据模型（只有译文清单，没有源文件清单） |
 | `AppSettings.cs` | `%APPDATA%\YiTai\settings.json`（`YITAI_CONFIG_DIR` 可重定向） |
 | `Markdown\MdDoc.cs` / `MdParser.cs` | Markdown → 中间结构；唯一解析入口 |
@@ -133,7 +137,8 @@
 | 文件 | 职责 |
 |---|---|
 | `MainWindow.xaml.cs` | 窗口骨架、打开项目、译文切换 |
-| `MainWindow.Panes.cs` | 对照栏（资料/PDF/别的译文），只读 |
+| `MainWindow.Panes.cs` | 对照栏（资料/PDF/浏览器/别的译文），只读；整排重建按 `PaneOrder` 的顺序摆 |
+| `WebViewHost.cs` | 整进程唯一的 `CoreWebView2Environment`（`%LOCALAPPDATA%\YiTai\WebView2`）+ 浏览器栏的内置首页 HTML。**别在控件上再设 `CreationProperties`**，那会绕过共用环境、真机白屏 |
 | `MainWindow.Marker.cs` | 进度高亮：点击落线、快捷键、活动栏 |
 | `MainWindow.LineNumbers.cs` | 逻辑行号：编辑页按 `GetRectFromCharacterIndex` 的真 Y 坐标摆号（不问折几行），预览页按块锚点反查行号；两份共用 `Text\LineMap` |
 | `LineNumRail.cs` | 行号栏的 `Canvas` 轨道：行号池化复用、整体平移随滚动、滚出缓冲窗才重建 |
@@ -602,6 +607,91 @@
 单文件 exe 起得来（沙箱项目、2048 字、viewport 687 / edit 2521，与 Debug 版同几何）。红线十没破：
 全程没杀过屋主的进程，只关了本单自己起的沙箱实例。
 
+## 8.12 交接验收记录（2026-12-08，T-9a7ed745：浏览器栏 + 译文栏可换位）
+
+**这一轮做了两件事（互相独立，可以分别回退）**
+
+1. **译文栏不再钉死最右**：译文栏头最左边多了 `◀ ▶`，点一下与相邻那一栏**换位**
+   （到最左/最右按钮自己灰掉）。位置存 `.yitai\panes.json` 的 `TransIndex`
+   （`0..Panes.Count`，`-1` = 没记过 = 末尾）。默认仍是末尾，所以老工程打开后位置不变。
+   对照栏挪不过译文栏（到它那一格就停），这条没变。
+2. **多了一种栏：浏览器栏**（`Mode:"browser"`，`Path` 存网址、空 = 内置首页）。
+   入口：项目条「＋ 浏览器」与 `文件 → 新开浏览器栏`（同一个动作）。栏头是地址栏
+   （`◀` 后退 / `▶` 前进 / `⟳` 刷新 / `✕` 关栏），正文是 WebView2。
+   能滚、能点页面里的链接、能前进后退；不参与"译到哪了"那套
+   （`Markable=false`、不切句、不挂批注、不进活动栏、不被 `RefreshMissingIndicator` 当成"文件不在了"）。
+
+**拍板记录（覆盖 §8.11 的旧结论）**
+
+- §8.11 写的是"译文永远钉在最右"，本轮按新需求改成 **"默认最右、可以挪"**。
+  挪的粒度是**与相邻一栏换位**，不做自由拖动 —— 人做不了拖，程序也就不装成能拖。
+  回滚办法：`TransIndex` 恒按末尾算（`PaneOrder.Normalize` 恒返回 `paneCount`），按钮灰掉即可。
+- 开放问题 ④ 其实有两条路径，都留着、不合并：**Ctrl+滚轮 = 临时放大**（不落盘，下次回来还是 100%）；
+  **栏头 `◀ ▶` = 真换位**（落盘）。这两件事写进 README「用起来」第 6 条了。
+- 开放问题 1（地址栏只接网址、不做搜索）按"不引外部门户"处理：认不出来给一句
+  "输入完整网址，例如 https://example.com"。
+
+**真机证据**（`dist\YiTai.exe`，沙箱 `%TEMP%\yitai-T9a7ed745`；
+用户真实的 `%APPDATA%\YiTai\settings.json` 全程没被写，mtime 仍是跑之前的 19:15:24）
+截图在 `docs\reports\images\T-9a7ed745\`：
+
+| # | 截图 | 现场看到什么 |
+|---|---|---|
+| ① | `01-旧工程-译文仍在最右.png` | 用**旧格式** `panes.json`（每栏带 `"Kind":3`、没有 `TransIndex`、`Weights` 长度不对）启动 → 资料 + PDF 两栏都在，译文仍在最右。落盘后 `TransIndex: 2`（归一成末尾），`Panes` 一条没丢 —— 坑 1 的现场复核 |
+| ② | `02-新增浏览器栏-内置首页.png` | 点「＋ 浏览器」→ 第 4 栏出现；地址栏空，正文是内置首页"在这一栏输入网址，回车打开"，底栏"浏览器 · 内置首页" |
+| ③ | `03-地址栏打开example.png` | 地址栏输 `https://example.com` 回车 → 页面出来；地址栏回填 `https://example.com/`，底栏标题变 "Example Domain"，`Path` 落盘 |
+| ③ | `04-IANA页-栏内滚动过的位置.png` | 同一栏换到 iana.org 那页并滚到 "Further Reading" —— 滚动只影响这一栏，PDF 与译文栏不动 |
+| ③ | `05-点页面里的链接到RFC页.png` | 直接在页面里点 "Special-Use Domain Names (RFC 6761)" → 跳到 rfc-editor.org；地址栏/底栏跟着变，落盘 `https://www.rfc-editor.org/info/rfc6761/` |
+| ③ | `06-按后退回到IANA.png` / `07-按前进回到RFC.png` | `◀`/`▶` 有效，启停跟 `CanGoBack`/`CanGoForward` 走（后退后 `▶` 变亮，前进后又灰） |
+| ④ | `08-译文栏挪到中间四栏.png` | 点译文栏 `◀` 一次 → `[资料][PDF][译文][浏览器]`，状态栏"译文栏现在是第 3 栏（左边 2 栏 / 右边 1 栏）" |
+| ④ | `09-译文栏挪到PDF左边.png` | 再点一次 → `[资料][译文][PDF][浏览器]`，`TransIndex: 1` |
+| ④ | `10-重启后译文栏还在原位.png` | 关掉再开 → 还是 `[资料][译文][PDF][浏览器]`，浏览器那栏连 rfc 页一起恢复 |
+| ⑤ | `11-两浏览器加PDF同开.png` | PDF 原件 + 两个浏览器同开，两栏各开各的网页，PDF 照常渲染（共用环境真的撑住了） |
+| ⑦ | `12-关掉浏览器栏只剩PDF.png` | 两个浏览器栏先后 `✕` → 只剩资料 + PDF |
+
+**进程数（坑 4 的量化，只数本实例的子进程）**：
+PDF + 2 浏览器 = **10** → 关掉一个浏览器栏 = **9** → 只剩 PDF = **8** → 关掉程序 = **0**。
+共用环境的效果是"每多一个 WebView2 控件约多 1 个渲染进程"；各建各的环境会是一组 6~8 个。
+
+**⑥ 旧引擎兼容**：就是上面第 ① 条（旧 `panes.json` 启动、栏位不丢、不报错）；
+单测里另有 4 条断言把这条钉死（见下）。
+
+**门禁**
+
+- `build.ps1`（Debug）：0 警告 0 错误；冒烟 **417 → 458** 全过（新增 41 条，既有断言一条没删）。
+- `build.ps1 -Release`：退出码 0，Debug/Release 均 **0 警告 0 错误**；
+  新包 `dist\YiTai.exe` **62,176,473 字节（59.3MB）**，脚本已按惯例同步到根目录 `YiTai.exe`。
+
+**新增断言（41 条，`tests\YiTai.Tests\Program.cs` 第 29 节）**
+
+- 顺序模型：`Normalize`（`-1`→末尾、越界→末尾、0/中间照原样）、`Compose`（中间 / 末尾 / 零栏）、
+  `Move` 六组（左移、右移、越界不动、与译文栏换位、末尾一路到首位、首位一路到末尾）、"不改正入参"。
+- 落盘：`TransIndex` 存 1 / 存 -1 往返；browser spec（`Mode`/`Path`）往返；旧 spec（没有 `Mode`）读成空串。
+- 坑 1 现场：旧 `panes.json`（`"Kind":3`）`Load` 不抛、两栏都在、`TransIndex` 归一末尾、`Mode` 是空串。
+- 地址栏口径：裸域名补 `https://`、带点的裸路径、带 scheme 原样、非网址给空串、`mailto:`/`javascript:` 不硬补、域名带端口仍算网址。
+- 源码锚（12 条）：`EnsureCoreWebView2Async(env)`、`CanGoBack`/`GoBack(`/`GoForward(`、`"browser"` 分支、
+  浏览器栏在 `Body == null` 之前分流、`Dispose()` 在、没有 `IsDocumentEnabled = false`、
+  地址栏只接网址、下拉不列浏览器 URL、`WebViewHost` 单例环境、用户数据目录没挪、
+  `TransMoveLeft/Right` 与 `BtnAddBrowser` 都在。
+
+**已知限制（都不影响本轮验收，写清免得下次当 bug 修）**
+
+1. 整排重建（加栏 / 关栏 / 换位 / 换项目）会把 PDF、浏览器那几栏的 WebView2 释放再建：
+   页面重新加载，**页面内的前进后退历史会清空**（地址栏那个 URL 会恢复）。要保住历史得做控件复用，本轮没做。
+2. 地址栏只接网址，不做搜索（见上面的拍板记录）。
+3. 浏览器栏的缩放按钮在底栏；Ctrl+滚轮在页面吃掉滚轮时可能收不到，用底栏的 `−` / `+` / `100%`。
+4. 浏览器栏也算一栏，上限仍是 4 栏（满了给同一句提示）。
+
+**排障落点（下次白屏先看这几处）**
+
+- **白屏** → ① 是不是在 `Loaded` 之前就 `EnsureCoreWebView2Async`（坑 3：not in visual tree）；
+  ② 有没有人给控件设 `CreationProperties`（坑 2：会用它自己的环境，和共用环境打架）。
+- **地址栏不回填 / 重开不记得那一页** → `NavigationCompleted` 里 `AfterBrowserNavigated` 有没有跑到
+  （它同时负责落盘；`about:blank` 视作内置首页，故意不存）。
+- **栏一多进程就涨** → `RemovePane` / `RebuildPanes` 有没有走到 `DisposePaneWeb`（坑 4）。
+- **换位后"宽栏"跑到别的栏上** → `RebuildPanes(resetWeights: true)` 有没有传。
+  旧 `_weights` 是按旧格子记的，换位后必须重排，否则等于把旧宽度硬贴到新顺序上。
+
 ## 9. 需要人拍板的事
 
 1. **~~T-13 CI~~（已拍板并完成，2026-11-17）**：屋主授权 `workflow` scope
@@ -639,7 +729,7 @@
 |---|---|---|
 | `-RepoRoot` | 脚本所在 `tools\` 的上一层 | 仓库根；一般不用给 |
 | `-BuildScript` | `build.ps1` | 被体检的构建脚本，相对仓库根解析（造失败用例就改它） |
-| `-ExpectedTestCount` | `176` | 冒烟测试项数下限；少于它判失败，多于它通过并在摘要里标出（当前实际 202，下限保持接手时的 176） |
+| `-ExpectedTestCount` | `176` | 冒烟测试项数下限；少于它判失败，多于它通过并在摘要里标出（当前实际 458，下限保持接手时的 176） |
 | `-AllowDirty` | 关 | 跳过 git 工作区检查 |
 | `-Json` | 关 | 把 JSON 报告同时写到 stdout |
 | `-OutputPath` | `%TEMP%\yitai-maintenance-<时间戳>.json` | 报告落盘位置 |
@@ -647,7 +737,7 @@
 4 项检查（任一失败即非 0 退出）：
 
 1. **关键文件存在**：`build.ps1`（或 `-BuildScript` 指定的那个）、`docs/MAINTENANCE.md`、`docs/TODO.md`。
-2. **构建 + 冒烟测试**：调 `build.ps1`（Debug），断言退出码 0、`0 个警告 / 0 个错误`、收尾行是 `全部通过 ✓（N 项）`，且项数 ≥ `-ExpectedTestCount`（默认 176 是接手时的下限，当前实际 **202**）。
+2. **构建 + 冒烟测试**：调 `build.ps1`（Debug），断言退出码 0、`0 个警告 / 0 个错误`、收尾行是 `全部通过 ✓（N 项）`，且项数 ≥ `-ExpectedTestCount`（默认 176 是接手时的下限，当前实际 **458**）。
 3. **Release 构建**：单独跑 `dotnet build YiTai.slnx -c Release`（`build.ps1` 不带 `-Release` 时只编 Debug，Release 的警告没人看，所以这里补一遍），断言退出码 0、0 警告 0 错误。Debug 没过时这一项记「跳过」。
 4. **git 工作区**：只看**代码 / 工程文件**（`src`、`tests`、`dist`、`tools`、`.github`、`build.ps1`、`YiTai.exe`、`*.csproj` / `*.slnx` / `*.ps1` / `*.yml` / `*.xaml` 等）有没有未提交改动。
    文档改动（`*.md`）和未跟踪文件只作提示、不算失败——接手时仓库本来就可能带着没提交的 docs 草稿，写文档也不该把体检搞红。要看细节读 JSON 里的 `docChanges` / `untracked`。

@@ -508,7 +508,7 @@ public partial class MainWindow : Window
         _missingPaths.Clear();
 
         foreach (var pane in _panes)
-            if (pane.Spec.Path.Length > 0 && !File.Exists(pane.Spec.Path))
+            if (!IsBrowserPane(pane) && pane.Spec.Path.Length > 0 && !File.Exists(pane.Spec.Path))
                 _missingPaths.Add(pane.Spec.Path);
 
         if (_missingTrans && _store != null && _current != null)

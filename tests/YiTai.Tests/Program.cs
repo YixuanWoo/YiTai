@@ -2169,6 +2169,233 @@ if (mainWinSrc != null)
           && mw2.Contains("QueueEditorBadges();", StringComparison.Ordinal));
 }
 
+// ============================================================ 29. 浏览器栏与译文栏换位（T-9a7ed745）
+Console.WriteLine("\n== 29. 浏览器栏 + 译文栏换位（TransIndex / PaneOrder / WebAddress）==");
+
+// ---- 29.1 译文栏位置：归一化 ----
+// 老工程里没有 TransIndex 这个键 → 读出来 -1 → 归一成末尾，也就是"译文栏还在最右"，位置不被打乱。
+Check("顺序：没记过（-1）归一成末尾（老工程升级后译文栏仍在最右）",
+      PaneOrder.Normalize(-1, 3) == 3 && PaneOrder.Normalize(-1, 0) == 0);
+
+Check("顺序：越界给末尾，0/中间的照原样",
+      PaneOrder.Normalize(9, 3) == 3 && PaneOrder.Normalize(0, 3) == 0 && PaneOrder.Normalize(2, 3) == 2);
+
+Check("顺序：3 栏 + 译文在中间 → [0,-1,1,2]",
+      string.Join(",", PaneOrder.Compose(1, 3)) == "0,-1,1,2",
+      string.Join(",", PaneOrder.Compose(1, 3)));
+
+Check("顺序：-1 组合出来译文栏在最后一格（[0,1,2,-1]）",
+      string.Join(",", PaneOrder.Compose(-1, 3)) == "0,1,2,-1",
+      string.Join(",", PaneOrder.Compose(-1, 3)));
+
+Check("顺序：一栏都没有时，组合就是译文栏自己 [-1]",
+      string.Join(",", PaneOrder.Compose(-1, 0)) == "-1");
+
+// ---- 29.2 Move 六组（左移 / 右移 / 越界不动 / 与左邻交换 / 末尾→首位 / 首位→末尾）----
+var orderBase = new List<int> { 0, 1, -1, 2 };   // 2 个对照栏 + 译文栏 + 1 个对照栏
+
+Check("Move：译文栏左移一格 → [0,-1,1,2]",
+      string.Join(",", PaneOrder.Move(orderBase, 2, -1)) == "0,-1,1,2",
+      string.Join(",", PaneOrder.Move(orderBase, 2, -1)));
+
+Check("Move：译文栏右移一格 → [0,1,2,-1]",
+      string.Join(",", PaneOrder.Move(orderBase, 2, +1)) == "0,1,2,-1",
+      string.Join(",", PaneOrder.Move(orderBase, 2, +1)));
+
+Check("Move：越界原样不动（首格左移 / 末格右移 / from 不存在）",
+      string.Join(",", PaneOrder.Move(orderBase, 0, -1)) == "0,1,-1,2"
+      && string.Join(",", PaneOrder.Move(orderBase, 3, +1)) == "0,1,-1,2"
+      && string.Join(",", PaneOrder.Move(orderBase, 9, -1)) == "0,1,-1,2");
+
+Check("Move：对照栏与译文栏换位（左邻右移 / 右邻左移，各换一次）",
+      string.Join(",", PaneOrder.Move(orderBase, 1, +1)) == "0,-1,1,2"
+      && string.Join(",", PaneOrder.Move(orderBase, 3, -1)) == "0,1,2,-1",
+      string.Join(",", PaneOrder.Move(orderBase, 1, +1)) + " | "
+      + string.Join(",", PaneOrder.Move(orderBase, 3, -1)));
+
+var toFront = PaneOrder.Compose(3, 3);                       // [0,1,2,-1]
+for (int k = 0; k < 3; k++)
+{
+    int at = PaneOrder.IndexOfTrans(toFront);
+    toFront = PaneOrder.Move(toFront, at, -1);
+}
+Check("Move：译文栏从末尾一路挪到首位 → [-1,0,1,2]",
+      string.Join(",", toFront) == "-1,0,1,2", string.Join(",", toFront));
+
+var toEnd = PaneOrder.Compose(0, 3);                          // [-1,0,1,2]
+for (int k = 0; k < 3; k++)
+{
+    int at = PaneOrder.IndexOfTrans(toEnd);
+    toEnd = PaneOrder.Move(toEnd, at, +1);
+}
+Check("Move：译文栏从首位一路挪到末尾 → [0,1,2,-1]",
+      string.Join(",", toEnd) == "0,1,2,-1", string.Join(",", toEnd));
+
+Check("Move：不改正传进来的那张表（算失败也不留半截改动）",
+      orderBase.Count == 4 && string.Join(",", orderBase) == "0,1,-1,2",
+      string.Join(",", orderBase));
+
+// ---- 29.3 PaneLayout.TransIndex 往返 ----
+string boxTrans = NewSandbox();
+
+var layMid = new PaneLayout { TransIndex = 1 };
+layMid.Panes.Add(new RefDocSpec { Path = "sources\\a.md", Label = "a.md" });
+layMid.Panes.Add(new RefDocSpec { Path = "sources\\b.md", Label = "b.md" });
+
+PaneLayoutStore.Save(boxTrans, layMid);
+var layMidBack = PaneLayoutStore.Load(boxTrans);
+Check("TransIndex 往返：存 1 读回 1", layMidBack.TransIndex == 1, layMidBack.TransIndex.ToString());
+
+PaneLayoutStore.Save(boxTrans, new PaneLayout { TransIndex = -1 });
+Check("TransIndex 往返：存 -1 读回 -1（= 没记过）", PaneLayoutStore.Load(boxTrans).TransIndex == -1);
+
+// ---- 29.4 旧 panes.json 兼容（坑 1：带 "Kind":3、没有 TransIndex、Weights 长度不对）----
+// 这条是本单最容易白干一整轮的地方：新字段若叫 Kind 且是 string，
+// "数字→字符串"会抛 JsonException，被 Load 的 catch 吞掉 → 空布局 → 用户栏位记忆全丢。
+string boxOldPane = NewSandbox();
+Directory.CreateDirectory(ProjectLayout.Private(boxOldPane));
+File.WriteAllText(ProjectLayout.PaneLayoutFile(boxOldPane),
+    "{ \"Version\": 1, \"Panes\": [" +
+    " { \"Kind\": 3, \"Path\": \"sources\\\\ch03.md\", \"Label\": \"ch03.md\", \"Zoom\": 1.0 }," +
+    " { \"Kind\": 0, \"Path\": \"sources\\\\ch04.md\", \"Label\": \"ch04.md\", \"Zoom\": 1.5 }" +
+    " ], \"Weights\": [ 1.0 ] }");
+
+PaneLayout? oldPane = null;
+bool oldPaneThrew = false;
+try { oldPane = PaneLayoutStore.Load(boxOldPane); } catch (Exception) { oldPaneThrew = true; }
+
+Check("旧 panes.json（含 \"Kind\":3 / 无 TransIndex / Weights 长度不对）Load 不抛异常", !oldPaneThrew);
+Check("旧 panes.json：两栏都还在（没被静默清空）",
+      oldPane != null && oldPane.Panes.Count == 2,
+      oldPane == null ? "null" : oldPane.Panes.Count.ToString());
+Check("旧 panes.json：TransIndex 读成 -1，归一后是末尾（译文栏仍在最右）",
+      oldPane != null && oldPane.TransIndex == -1
+      && PaneOrder.Normalize(oldPane.TransIndex, oldPane.Panes.Count) == 2);
+Check("旧 panes.json：Mode 读成空串（= 文件栏），路径与缩放原样",
+      oldPane != null && oldPane.Panes[0].Mode == ""
+      && oldPane.Panes[0].Path == "sources\\ch03.md"
+      && Math.Abs(oldPane.Panes[1].Zoom - 1.5) < 0.001);
+
+// ---- 29.5 浏览器栏的 spec 往返 + 旧 spec（没有 Mode）读成文件栏 ----
+string boxBrowser = NewSandbox();
+var layBrowser = new PaneLayout { TransIndex = 0 };
+layBrowser.Panes.Add(new RefDocSpec { Mode = "browser", Path = "https://example.com", Label = "浏览器", Zoom = 1.0 });
+PaneLayoutStore.Save(boxBrowser, layBrowser);
+
+var layBrowserBack = PaneLayoutStore.Load(boxBrowser);
+Check("browser spec 往返：Mode=\"browser\" / Path / TransIndex 都一致",
+      layBrowserBack.Panes.Count == 1
+      && layBrowserBack.Panes[0].Mode == "browser"
+      && layBrowserBack.Panes[0].Path == "https://example.com"
+      && layBrowserBack.TransIndex == 0,
+      layBrowserBack.Panes.Count > 0 ? layBrowserBack.Panes[0].Mode : "没有栏");
+
+string boxOldSpec = NewSandbox();
+Directory.CreateDirectory(ProjectLayout.Private(boxOldSpec));
+File.WriteAllText(ProjectLayout.PaneLayoutFile(boxOldSpec),
+    "{ \"Version\": 1, \"Panes\": [ { \"Path\": \"sources\\\\ch01.md\", \"Label\": \"ch01.md\", \"Zoom\": 1.0 } ] }");
+var oldSpec = PaneLayoutStore.Load(boxOldSpec);
+Check("旧 spec（没有 Mode 字段）读出来 Mode 是空串、Path 原样（= 文件栏，行为不变）",
+      oldSpec.Panes.Count == 1 && oldSpec.Panes[0].Mode == ""
+      && oldSpec.Panes[0].Path == "sources\\ch01.md"
+      && oldSpec.TransIndex == -1);
+
+// ---- 29.6 地址栏口径（裸域名补 https://、别的一律不猜）----
+Check("地址：裸域名补 https://", WebAddress.Normalize("example.com") == "https://example.com");
+Check("地址：带「.」的裸路径也补 https://",
+      WebAddress.Normalize("example.com/a/b?c=1") == "https://example.com/a/b?c=1");
+Check("地址：带 scheme 的原样用（前后空白去掉）",
+      WebAddress.Normalize("  https://example.com/x  ") == "https://example.com/x");
+Check("地址：不是网址就返回空串（一句话 / 没点 / 空）",
+      WebAddress.Normalize("你好，帮我查一下") == ""
+      && WebAddress.Normalize("hello") == ""
+      && WebAddress.Normalize("") == ""
+      && WebAddress.Normalize(null) == "");
+Check("地址：别的协议不硬补 https（mailto: / javascript:）",
+      WebAddress.Normalize("mailto:a@b.com") == ""
+      && WebAddress.Normalize("javascript:alert(1)") == "");
+Check("地址：域名带端口仍算网址",
+      WebAddress.Normalize("example.com:8080/x") == "https://example.com:8080/x");
+
+// ---- 29.7 源码锚：浏览器栏的接线事实（不开窗口，读源码文本）----
+string? panesCodeSrc = FindUp("src\\YiTai.App\\MainWindow.Panes.cs");
+string? webHostSrc = FindUp("src\\YiTai.App\\WebViewHost.cs");
+string? panesXamlSrc = FindUp("src\\YiTai.App\\MainWindow.xaml");
+
+Check("MainWindow.Panes.cs / WebViewHost.cs / MainWindow.xaml 都在",
+      panesCodeSrc != null && webHostSrc != null && panesXamlSrc != null);
+
+if (panesCodeSrc != null)
+{
+    string pc = File.ReadAllText(panesCodeSrc);
+
+    Check("源码锚：WebView2 走共用的 EnsureCoreWebView2Async(env)",
+          pc.Contains("EnsureCoreWebView2Async(env)", StringComparison.Ordinal)
+          && pc.Contains("WebViewHost.EnvironmentAsync()", StringComparison.Ordinal));
+
+    Check("源码锚：后退/前进按 CanGoBack / CanGoForward 启停，并真的调 GoBack( / GoForward(",
+          pc.Contains("CanGoBack", StringComparison.Ordinal)
+          && pc.Contains("GoBack(", StringComparison.Ordinal)
+          && pc.Contains("GoForward(", StringComparison.Ordinal));
+
+    Check("源码锚：有「浏览器栏」这条分支（Mode=browser 与渲染分流都在）",
+          pc.Contains("\"browser\"", StringComparison.Ordinal)
+          && pc.Contains("IsBrowserPane(pane)", StringComparison.Ordinal)
+          && pc.Contains("RefreshBrowserPane(", StringComparison.Ordinal));
+
+    Check("源码锚：浏览器栏在 Body==null 判断之前分流（不然会变成一块死白板）",
+          pc.IndexOf("RefreshBrowserPane(pane); return;", StringComparison.Ordinal) >= 0
+          && pc.IndexOf("RefreshBrowserPane(pane); return;", StringComparison.Ordinal)
+             < pc.IndexOf("if (pane.Body == null) return;", StringComparison.Ordinal));
+
+    Check("源码锚：关栏 / 重建栏会释放 WebView2（Dispose() 在，坑 4 的进程泄漏）",
+          pc.Contains("Dispose()", StringComparison.Ordinal)
+          && pc.Contains("DisposeAllPaneWeb(", StringComparison.Ordinal));
+
+    Check("源码锚：没把 IsDocumentEnabled 写成 false（既有那条断言不许破）",
+          !pc.Contains("IsDocumentEnabled = false", StringComparison.Ordinal)
+          && pc.Contains("IsDocumentEnabled = true", StringComparison.Ordinal));
+
+    Check("源码锚：地址栏只接网址（回车调 WebAddress.Normalize，认不出就提示）",
+          pc.Contains("WebAddress.Normalize(", StringComparison.Ordinal)
+          && pc.Contains("输入完整网址，例如 https://example.com", StringComparison.Ordinal));
+
+    Check("源码锚：浏览器栏不进活动栏那套（Markable=false、ProgressKey 清空）",
+          pc.Contains("pane.Markable = false;", StringComparison.Ordinal));
+
+    Check("源码锚：下拉里不列浏览器栏的 URL（BuildChoices 跳过）",
+          pc.Contains("if (IsBrowserPane(p)) continue;", StringComparison.Ordinal));
+}
+
+if (webHostSrc != null)
+{
+    string wh = File.ReadAllText(webHostSrc);
+
+    Check("源码锚：WebViewHost 只建一个环境（static Task<CoreWebView2Environment> 缓存）",
+          wh.Contains("CoreWebView2Environment.CreateAsync(", StringComparison.Ordinal)
+          && wh.Contains("private static Task<CoreWebView2Environment>", StringComparison.Ordinal));
+
+    Check("源码锚：用户数据目录仍是 %LOCALAPPDATA%\\YiTai\\WebView2（升级不换缓存目录）",
+          wh.Contains("\"YiTai\", \"WebView2\"", StringComparison.Ordinal));
+
+    Check("源码锚：内置首页不联网也能看见（NavigateToString 那段 HTML 在这儿）",
+          wh.Contains("在这一栏输入网址，回车打开", StringComparison.Ordinal));
+}
+
+if (panesXamlSrc != null)
+{
+    string px = File.ReadAllText(panesXamlSrc);
+
+    Check("源码锚：译文栏头有 TransMoveLeft / TransMoveRight 两个按钮",
+          px.Contains("x:Name=\"TransMoveLeft\"", StringComparison.Ordinal)
+          && px.Contains("x:Name=\"TransMoveRight\"", StringComparison.Ordinal));
+
+    Check("源码锚：项目条有「＋ 浏览器」按钮，文件菜单有「新开浏览器栏」（同一个动作）",
+          px.Contains("x:Name=\"BtnAddBrowser\"", StringComparison.Ordinal)
+          && px.Contains("Header=\"新开浏览器栏\"", StringComparison.Ordinal)
+          && px.Contains("Click=\"OnAddBrowser\"", StringComparison.Ordinal));
+}
+
 Console.WriteLine();
 if (failed == 0) Console.WriteLine($"全部通过 ✓（{passed} 项）");else Console.WriteLine($"失败 {failed} 项 ✗（通过 {passed} 项）");
 
